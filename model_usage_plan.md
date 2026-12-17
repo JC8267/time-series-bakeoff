@@ -1,6 +1,208 @@
 # Forecasting and Counterfactual Model Usage Plan
 
-Last updated 2026-12-15. Production point models remain unchanged.
+Last updated 2026-12-17. Production point models remain unchanged.
+
+## Conditional bias corrections
+
+The bias runner below also tests three separate rules against the same
+calendar forecasts. Persistence applies half of the 84-day sales gap only
+when the 28-, 56- and 84-day gaps have the same nonzero sign. Magnitude
+requires an absolute 84-day gap of at least 5%. Decay starts at half the
+gap on day one and halves every 84 days. Its reported adjustment is weighted
+by forecast sales. The threshold and half-life were fixed before scoring.
+
+| Total WAPE | Origins | Calendar | Half gap | Persistence | Magnitude | Decay |
+|---|---:|---:|---:|---:|---:|---:|
+| 28 days | 40 | 7.48% | 4.56% | 4.58% | 4.58% | 4.83% |
+| 91 days | 35 | 6.51% | 3.55% | 3.49% | 3.46% | 4.29% |
+| 180 days | 29 | 4.53% | 2.21% | 2.20% | 1.99% | 3.08% |
+| 365 days | 15 | 0.97% | 2.49% | 2.37% | 2.00% | 1.06% |
+
+Both gates activated on every 2024 origin. The magnitude rule activated
+on 13 of 29 matched 180-day origins and improved 11, including all nine
+in 2024. It stayed off on every mature 2026 origin. See
+`origins_2025_2026.csv` for the more recent comparison. Decay reduced
+180-day WAPE from 1.38% to 1.28% there, but increased it from 1.23% to
+1.39% on 2026 origins alone. Keep the rules as challengers. At December 14
+both gates would cut forecasts by 2.94%. No intervals were recalibrated.
+
+The local sales-only sensitivity check in `extended_check.py` removes the
+eight-window training minimum. With 2018 history it covers 88–100 origins
+per horizon including pandemic exposure. No correction beat calendar at
+180 or 365 days in this full sample. Restricting to forecasts ending before
+2020 or issued from May 2023 onward protects the prior-year feature windows.
+Magnitude won at 180 and 365 days there. The annual ranking depends on
+which periods are included. See `extended.csv` and `extended_clean.csv`.
+
+## Predicting sustained forecast bias
+
+Run `python run_bias_backtest.py` on the December daily and channel extracts.
+See `outputs_bias_backtest_20261217/`. The full signals begin in 2022.
+For each horizon, predict actual total divided by calendar forecast total
+minus one and scale the whole daily path. Use only prior windows completed
+by the cutoff, starting with eight, then expand every 28 days. Inputs are
+28-, 56- and 84-day growth in sales against calendar replay, plus units,
+grouped order counts, sales per unit and Store minus Online growth against
+lag 364. The grouped order proxy can double count across groups. Ridge
+uses no intercept and a fixed penalty of 0.01 times training rows on
+fractional growth. The simple rule applies half the 84-day sales gap.
+
+| Horizon | Origins | Calendar total WAPE | Half gap | Sales ridge | All signals |
+|---|---:|---:|---:|---:|---:|
+| 28 days | 40 | 7.48% | 4.56% | 3.88% | 3.16% |
+| 91 days | 35 | 6.51% | 3.55% | 3.31% | 3.68% |
+| 180 days | 29 | 4.53% | 2.21% | 3.12% | 4.25% |
+| 365 days | 15 | 0.97% | 2.49% | 1.99% | 4.68% |
+
+The 180-day calendar overforecast averaged +11.62% of actual sales across
+nine 2024 origins, then −0.32% in 2025 and +0.52% in 2026. All net gains
+from the half-gap adjustment at this horizon came from 2024. On 2025–26
+origins it raised 180-day WAPE from 1.38% to 1.72%, while reducing 28-day
+WAPE from 2.77% to 2.48% and 91-day from 1.85% to 1.64%. Keep the short
+half-gap correction as a challenger. Retain unadjusted long-horizon totals.
+These overlapping windows use a revised data vintage. No 2026 annual
+origin has matured. The candidate file contains point estimates only.
+
+## Cumulative sales simulation
+
+### Two-component comparison
+
+The same runner also draws one historical percentage error for the full
+horizon and independently resamples seven-day blocks of short-term errors.
+Before sampling, subtract each path's total percentage error times each
+day's forecast from that day's sales error. Normalize by the path forecast
+total and recenter the sampled noise to remove edge weighting. Add the
+sampled percentage error and apply the usual adaptive scale. The path total
+is a proxy for sustained bias and can include temporary shocks, so the
+simulation may overstate uncertainty. Independence is an assumption.
+
+Pandemic-filtered results below compare `two_component_centered` with
+`calendar_adaptive`. Negative score changes indicate improvement.
+
+| Total | Origins | Adaptive 95% coverage | Two-component 95% coverage | 80% score change | 95% score change |
+|---|---:|---:|---:|---:|---:|
+| 28 days | 50 | 84.0% | 92.0% | −2.3% | −13.3% |
+| 91 days | 40 | 82.5% | 85.0% | −0.6% | −15.5% |
+| 180 days | 31 | 87.1% | 93.5% | −1.4% | −6.9% |
+| 365 days | 17 | 100% | 100% | +2.5% | +6.7% |
+
+At 180 days normalized 95% width rose from 22.7% to 24.8%. Only four
+origins improved on score. Removing the largest gain (February 28, 2024)
+reduces the pooled improvement to 0.8%. On the 23 matched origins the
+centered 7-day bootstrap and two-component model both covered 22 totals,
+with 14.2% worse score for the latter. Including pandemic exposure,
+two-component coverage fell to 71.6% across 88 origins. Keep the centered
+version for prospective comparison at 28–180 days. The signed version
+covered only 14/31 filtered 180-day totals at 95%.
+
+### Historical paths and block bootstrap
+
+Run `python run_cumulative_simulation.py` after the calendar interval study.
+Local results in `outputs_cumulative_simulation_20261217/` measure one sales
+total per forecast, using the same calendar point forecasts, adaptive factor
+and four to eight completed paths. Divide daily actual minus forecast by
+each historical path's total forecast. Sum these contributions over each
+intact path or concatenate random contiguous blocks sampled with replacement
+within paths. The final partial block is sampled at its required length.
+Each bootstrap uses 10,000 draws seeded by 20261217 plus block length.
+
+Signed bands use empirical tail quantiles. Centered bands use quantiles of
+absolute simulated total errors around the point estimate. Centered whole
+paths reproduce `calendar_adaptive` exactly. The runner checks the prior
+180- and 365-day metrics. Simulations preserve dependence within each block
+but can break persistent errors at block boundaries.
+
+| Matched totals | Origins | Whole path 95% coverage | Centered 7-day 95% coverage | 7-day score change at 80% | At 95% |
+|---|---:|---:|---:|---:|---:|
+| 28 days | 34 | 91.2% | 91.2% | −2.4% | +5.7% |
+| 91 days | 29 | 93.1% | 93.1% | −5.3% | −12.5% |
+| 180 days | 23 | 91.3% | 95.7% | −10.0% | −13.2% |
+| 365 days | 9 | 100% | 100% | −9.0% | −7.4% |
+
+Lower scores are better. The 180-day improvement was one additional hit.
+In `clean.csv` the extended grid excludes forecasts ending in 2020 or
+later unless their earliest calibration origin is January 31, 2023 or later.
+There the 7-day bootstrap covered 26/31 at 95% versus 27/31 for whole paths
+and 28/31 for 84-day blocks. Whole paths scored best of those three.
+Across all 88 extended 180-day origins even the 84-day version covered only
+70.5%. Signed whole paths missed all nine matched annual totals. The rolling
+windows overlap heavily and resampling does not add independent observations.
+Keep cumulative intervals diagnostic. Use `candidate_totals.csv` to compare
+the December candidates prospectively.
+
+## Calendar-aware daily adaptive intervals
+
+Run `python run_calendar_intervals.py` using the inputs below and the original
+interval study summary. See `outputs_calendar_intervals_20261217/`. The
+`calendar_adaptive` method uses the combined calendar model for the point
+forecast, the latest four to eight complete calibration paths, and the
+trailing 84-day replay. The scaling formula and lead blocks stay fixed.
+`adaptive` reproduces the December lag-364 study. `calendar_recent8` omits
+adaptive scaling. In `candidate_intervals.csv` filter by method and target
+(`step` for individual dates or `total` for cumulative sales).
+
+Matched daily comparisons against lag-364 adaptive intervals from `matched.csv`
+use the original eligible origins. Negative score changes are improvements.
+
+| Horizon | Origins | 80% coverage | 95% coverage | 95% width change | 80% score change | 95% score change |
+|---|---:|---:|---:|---:|---:|---:|
+| 28 days | 34 | 81.3% | 94.4% | −12.0% | −12.5% | −22.3% |
+| 91 days | 29 | 84.3% | 94.6% | −11.8% | −14.9% | −23.9% |
+| 180 days | 23 | 86.1% | 95.0% | −11.5% | −13.4% | −22.1% |
+| 365 days | 9 | 86.1% | 93.8% | −15.0% | −13.6% | −23.4% |
+
+The calendar adjustment accounts for most of the 2026 improvement. On
+2026 origins the unscaled calendar bands scored better at 95% for all
+three mature horizons. Across the extended history including pandemic
+exposure, calendar adaptive 95% coverage ranged from 88.5% to 92.7%.
+The 2026 holiday errors informed the model design and long windows overlap.
+Keep both calendar variants as daily challengers.
+
+Calibrate totals separately. Matched 95% coverage for 180-day totals fell
+from 22/23 to 21/23, including 4/6 covered on 2026 origins. Both methods
+covered 9/9 annual totals. Keep production settings unchanged.
+
+## Calendar-aware seasonal naive backtest
+
+Run `python run_calendar_backtest.py` with the two December sales extracts
+and the saved December validation grids. Outputs are local in
+`outputs_calendar_backtest_20261217/`. The script checks every saved baseline
+forecast and actual to within one cent.
+
+The `moving` rule swaps the two Wednesday-ending weeks when the lag projects
+Easter, Memorial Day, Labor Day or Thanksgiving into a different week. The
+Thanksgiving week includes Black Friday and Cyber Monday. The `fixed` rule
+transfers the prior year's July 4, Christmas and New Year's Day deviation
+from the mean of the same weekday two weeks before and after. It removes the
+effect from the displaced date and clips negative forecasts to zero.
+`calendar` combines both rules. Missing references at issuance default to the
+usual daily lag 364 or weekly reaggregated lag 365. The older holiday-anchor
+experiment below used a different mapping.
+
+The first year (2018) supplies lag history. Non-overlapping blocks of up to
+four weeks cover 2,905 days from January 1, 2019 through December 14, 2026
+and 414 complete weeks ending January 9, 2019 through December 9, 2026.
+Results are pooled WAPE. The clean sample omits January 2020 through January
+2023 to cover 2020–21 sales, lag references and a buffer for fixed holidays.
+
+| Sample | Daily baseline | Daily calendar | Weekly baseline | Weekly calendar |
+|---|---:|---:|---:|---:|
+| All | 14.47% | 13.88% | 11.26% | 11.24% |
+| Clean | 10.27% | 9.55% | 7.69% | 7.65% |
+| Clean before 2026 | 10.96% | 10.27% | 8.36% | 8.51% |
+| 2026 to cutoff | 7.31% | 6.45% | 4.72% | 3.87% |
+
+Full-sample signed bias (forecast minus actual) was about +0.52% to +0.53%
+across both grains and models. Calendar reduced daily WAPE in all eight
+years. Weekly WAPE improved in two years, tied in three and worsened in
+three. The 2026 Labor Day miss motivated this study, so 2026 is retrospective.
+
+Across 91–103 rolling origins per horizon spaced 28 days apart, mean daily
+fold WAPE improved at every horizon. Weekly 26- and 52-week WAPE worsened
+slightly. Overlapping folds repeat the same events. See `all_horizons.csv`,
+`clean_horizons.csv` and `frozen_horizons.csv` for the extended, filtered
+and original December grids. Prioritize the daily challenger for prospective
+validation and recalibrate its intervals before promotion. Keep weekly lag 365.
 
 ## Adaptive interval calibration
 

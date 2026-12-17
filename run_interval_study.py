@@ -30,6 +30,10 @@ def adaptive_scale(sales, cutoff, days, forecasts, actual):
     """Blend the historical error rate and the last 12 weeks' rate equally."""
     start = pd.DatetimeIndex([cutoff - pd.Timedelta(days=84)])
     recent_f, recent_a, _ = historical_paths(sales, start, 84 // days, days)
+    return error_scale(recent_f, recent_a, forecasts, actual)
+
+
+def error_scale(recent_f, recent_a, forecasts, actual):
     recent = np.abs(recent_a - recent_f).sum() / recent_f.sum()
     historical = np.abs(actual - forecasts).sum() / forecasts.sum()
     return .5 + .5 * recent / historical if historical else 1.
