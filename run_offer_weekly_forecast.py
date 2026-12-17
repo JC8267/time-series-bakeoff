@@ -67,7 +67,7 @@ def main() -> None:
             daily, weekly, dates, lag=365, weekly_freq=DEFAULT_WEEKLY_FREQ
         )
         grid = comparison_dir / offer / "multifold_grid_predictions.csv"
-        quantiles = residual_quantiles(grid, MODEL_NAME, 8)
+        quantiles = residual_quantiles(grid, MODEL_NAME, 8, as_of=training_cutoff)
         offer_rows = rows_for_model(MODEL_NAME, dates, forecast, quantiles, training_cutoff)
         for row in offer_rows:
             row["offer"] = offer

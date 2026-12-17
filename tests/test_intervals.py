@@ -7,7 +7,7 @@ import pytest
 from metrics import score_group
 from run_bakeoff import add_conformal_intervals
 from run_forecast_significance_tests import hac_standard_error, moving_block_bootstrap
-from run_interval_coverage_backtest import add_rolling_intervals, quantiles_for_group
+from run_interval_coverage_backtest import add_rolling_intervals, coverage_for_run, quantiles_for_group
 
 
 def build_preds(n_cutoffs: int, horizon: int = 3) -> pd.DataFrame:
@@ -107,6 +107,63 @@ def test_rolling_segment_intervals_use_prior_cutoffs_only() -> None:
 
     first_eval = out[out["cutoff"].eq(sorted(preds["cutoff"].unique())[2])]
     np.testing.assert_allclose(first_eval["p90"] - first_eval["forecast"], 10.0)
+
+
+@pytest.mark.parametrize("mode", ["global", "segment", "shrunken"])
+def test_rolling_intervals_require_completed_windows(mode):
+    preds = build_preds(n_cutoffs=5, horizon=56)
+    cutoff = preds["cutoff"].max()
+    preds["actual"] = preds["forecast"] + 1
+    preds.loc[preds["ds"] > cutoff, "actual"] += 1000
+    out = add_rolling_intervals(preds, 2, 2, mode)
+
+    assert out["cutoff"].min() == cutoff - pd.Timedelta(days=28)
+    current = out[out["cutoff"].eq(cutoff)]
+    assert len(current) == 56
+    assert current["calibration_windows"].eq(2).all()
+    np.testing.assert_allclose(current["p975"], 101)
+
+
+@pytest.mark.parametrize("grain", ["daily", "weekly"])
+def test_production_quantiles_ignore_unfinished_windows(tmp_path, grain):
+    from run_production_forecast import residual_quantiles as daily
+    from run_weekly_production_forecast import residual_quantiles as weekly
+
+    preds = build_preds(3, 5)
+    if grain == "weekly":
+        preds["ds"] = preds["cutoff"] + pd.to_timedelta(preds["horizon_step"] * 7, unit="D")
+    preds["model_name"] = "seasonal_naive_lag_364"
+    cutoff = preds["ds"].iloc[9]
+    preds["actual"] = preds["forecast"] + 2
+    preds.loc[preds["cutoff"].eq(preds["cutoff"].max()), "actual"] += 500
+    path = tmp_path / "grid.csv"
+    preds.to_csv(path, index=False)
+    if grain == "daily":
+        qs = daily(path, 1, 5, as_of=cutoff)["seasonal_naive"]
+    else:
+        qs = weekly(path, "seasonal_naive_lag_364", 1, as_of=cutoff)
+    np.testing.assert_allclose(qs["global"], 2)
+
+
+def test_overlapping_grid_without_enough_history_has_no_coverage(tmp_path):
+    preds = build_preds(5, horizon=56)
+    preds.to_csv(tmp_path / "multifold_grid_predictions.csv", index=False)
+    summary, segments = coverage_for_run("daily56", tmp_path, "model_a", "global", 8, 4, 30)
+    assert summary.at[0, "eval_cutoffs"] == 0
+    assert pd.isna(summary.at[0, "coverage_80"])
+    assert segments.empty
+
+
+def test_production_rejects_legacy_grid_with_revised_actuals(tmp_path):
+    from run_production_forecast import residual_quantiles
+
+    preds = build_preds(2)
+    preds["model_name"] = "seasonal_naive_lag_364"
+    path = tmp_path / "grid.csv"
+    preds.to_csv(path, index=False)
+    actuals = preds.set_index("ds")["actual"] + 1
+    with pytest.raises(ValueError, match="sales snapshot"):
+        residual_quantiles(path, 8, 3, as_of=actuals.index.max(), actuals=actuals)
 
 
 def test_shrunken_quantiles_blend_segment_toward_global() -> None:

@@ -49,15 +49,39 @@ def quantiles_for_group(calibration: pd.DataFrame, mode: str, segment: str | Non
     return weight * segment_qs + (1.0 - weight) * global_qs
 
 
+def grid_matches_snapshot(manifest: dict, as_of: pd.Timestamp | None, sales_hash: str | None) -> bool:
+    if as_of is not None and manifest.get("training_cutoff") and pd.Timestamp(manifest["training_cutoff"]) > as_of:
+        return False
+    source_hash = manifest.get("cache_signature", {}).get("sales_sha256")
+    return not source_hash or not sales_hash or source_hash == sales_hash
+
+
+def completed_window_ends(preds: pd.DataFrame, horizon: int | None = None) -> pd.Series:
+    """Last observable target date of each complete forecast window."""
+    windows = preds.groupby("cutoff")
+    ends = windows["ds"].max()
+    if horizon is None and "horizon" in preds and not preds.empty:
+        horizon = int(preds["horizon"].iloc[0])
+    if horizon is not None:
+        ends = ends[windows["ds"].nunique().eq(horizon)]
+    return ends
+
+
+def check_calibration_actuals(rows: pd.DataFrame, actuals: pd.Series) -> None:
+    """Also protect legacy validation grids that have no input fingerprint."""
+    if not np.allclose(rows["actual"], actuals.reindex(rows["ds"]), atol=0.01, rtol=0):
+        raise ValueError("Calibration actuals differ from the sales snapshot. Rebuild the validation grid.")
+
+
 def add_rolling_intervals(preds: pd.DataFrame, interval_windows: int, min_calibration_windows: int, mode: str, shrinkage_k: float = 30.0) -> pd.DataFrame:
     rows = []
     preds = preds.sort_values(["cutoff", "ds"]).copy()
     preds["seasonal_segment"] = seasonal_segment(preds["ds"])
-    cutoffs = sorted(preds["cutoff"].unique())
-    for idx, cutoff in enumerate(cutoffs):
-        if idx < min_calibration_windows:
+    ends = completed_window_ends(preds)
+    for cutoff in ends.index:
+        cal_cutoffs = ends[ends.le(cutoff) & (ends.index < cutoff)].tail(interval_windows).index
+        if len(cal_cutoffs) < min_calibration_windows:
             continue
-        cal_cutoffs = cutoffs[max(0, idx - interval_windows) : idx]
         calibration = preds[preds["cutoff"].isin(cal_cutoffs)].copy()
         current = preds[preds["cutoff"].eq(cutoff)].copy()
         if calibration.empty or current.empty:
@@ -100,7 +124,11 @@ def coverage_for_run(
         raise ValueError(f"{grid_path} has no rows for {model_name}.")
     intervals = add_rolling_intervals(preds, interval_windows, min_calibration_windows, mode, shrinkage_k)
     if intervals.empty:
-        raise ValueError(f"No interval backtest rows for {label}; reduce --min-calibration-windows.")
+        return pd.DataFrame([{
+            "run_label": label, "model_name": model_name, "interval_mode": mode,
+            "eval_cutoffs": 0, "rows": 0, "interval_windows": interval_windows,
+            "coverage_80": np.nan, "coverage_95": np.nan, "avg_width_80": np.nan, "avg_width_95": np.nan,
+        }]), pd.DataFrame(columns=["run_label", "model_name", "interval_mode", "seasonal_segment"])
     intervals.insert(0, "run_label", label)
     summary = score_group(intervals).to_frame().T
     summary.insert(0, "run_label", label)
@@ -123,10 +151,15 @@ def write_report(summary: pd.DataFrame, by_segment: pd.DataFrame, output_dir: Pa
         "",
         f"Created at: {datetime.now(timezone.utc).isoformat()}",
         "",
+        "Calibration uses complete windows ending by the forecast origin. Zero eligible cutoffs means insufficient history.",
+        "",
         "| Run | Model | Mode | Eval cutoffs | Rows | Coverage 80 | Coverage 95 | Avg width 80 | Avg width 95 |",
         "|---|---|---|---:|---:|---:|---:|---:|---:|",
     ]
     for row in summary.itertuples(index=False):
+        if not row.eval_cutoffs:
+            lines.append(f"| {row.run_label} | {row.model_name} | {row.interval_mode} | 0 | 0 | — | — | — | — |")
+            continue
         lines.append(
             f"| {row.run_label} | {row.model_name} | {row.interval_mode} | {row.eval_cutoffs} | {int(row.rows)} | "
             f"{row.coverage_80:.3f} | {row.coverage_95:.3f} | {row.avg_width_80:.0f} | {row.avg_width_95:.0f} |"
@@ -170,6 +203,7 @@ def main() -> None:
         "created_at": datetime.now(timezone.utc).isoformat(),
         "runs": args.run,
         "interval_windows": args.interval_windows,
+        "calibration_rule": "Use only complete windows ending on or before each forecast origin.",
         "min_calibration_windows": args.min_calibration_windows,
         "shrinkage_k": args.shrinkage_k,
         "outputs": ["interval_coverage_summary.csv", "interval_coverage_by_segment.csv", "interval_coverage_report.md"],

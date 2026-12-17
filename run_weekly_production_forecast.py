@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,6 +12,7 @@ import numpy as np
 import pandas as pd
 
 from experiment_registry import append_experiment
+from run_interval_coverage_backtest import check_calibration_actuals, completed_window_ends, grid_matches_snapshot
 from run_bakeoff import (
     DEFAULT_WEEKLY_FREQ,
     daily_reagg_level_scaled_seasonal_naive_from_full_history,
@@ -90,7 +92,17 @@ def trend_seasonal_pool_median_forecast(
     return np.median(np.vstack(forecasts), axis=0)
 
 
-def residual_quantiles(grid_path: Path, model_name: str, interval_windows: int) -> dict:
+def residual_quantiles(
+    grid_path: Path, model_name: str, interval_windows: int, *, as_of: pd.Timestamp,
+    sales_hash: str | None = None, actuals: pd.Series | None = None,
+) -> dict:
+    if interval_windows <= 0:
+        raise ValueError("--interval-windows must be positive.")
+    manifest_path = grid_path.parent / "manifest.json"
+    if manifest_path.exists() and sales_hash:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if not grid_matches_snapshot(manifest, as_of, sales_hash):
+            raise ValueError(f"{grid_path} does not match the sales snapshot. Rebuild the weekly grid.")
     preds = pd.read_csv(grid_path, parse_dates=["cutoff", "ds"])
     model_preds = preds[preds["model_name"].eq(model_name)].copy()
     if model_preds.empty and model_name == "pool_median":
@@ -104,8 +116,13 @@ def residual_quantiles(grid_path: Path, model_name: str, interval_windows: int) 
         model_preds["forecast"] = wide[pool].median(axis=1)
     if model_preds.empty:
         raise ValueError(f"{grid_path} has no rows for {model_name}.")
-    recent_cutoffs = sorted(model_preds["cutoff"].unique())[-interval_windows:]
+    ends = completed_window_ends(model_preds, int(preds["horizon"].iloc[0]) if "horizon" in preds else None)
+    recent_cutoffs = ends[ends.le(as_of)].tail(interval_windows).index
+    if recent_cutoffs.empty:
+        raise ValueError(f"{grid_path} has no complete calibration windows by {as_of.date()}.")
     recent = model_preds[model_preds["cutoff"].isin(recent_cutoffs)].copy()
+    if actuals is not None:
+        check_calibration_actuals(recent, actuals)
     recent["segment"] = weekly_segment(recent["ds"])
     recent["residual"] = recent["actual"] - recent["forecast"]
 
@@ -185,6 +202,8 @@ def main() -> None:
     daily = load_sales(Path(args.sales_csv))
     weekly = load_sales(Path(args.sales_csv), grain="weekly", weekly_freq=args.weekly_freq)
     training_cutoff = pd.Timestamp(weekly["ds"].max())
+    sales_hash = hashlib.sha256(Path(args.sales_csv).read_bytes()).hexdigest()
+    snapshot = {"as_of": training_cutoff, "sales_hash": sales_hash, "actuals": weekly.set_index("ds")["y"]}
 
     rows = []
     interval_meta = {}
@@ -196,8 +215,8 @@ def main() -> None:
         benchmark_forecast = seasonal_naive(weekly, horizon, 52)
 
         grid_path = grid_path_for_horizon(horizon)
-        final_qs = residual_quantiles(grid_path, "daily_reagg_seasonal_naive_lag_365", args.interval_windows)
-        benchmark_qs = residual_quantiles(grid_path, "seasonal_naive_lag_52", args.interval_windows)
+        final_qs = residual_quantiles(grid_path, "daily_reagg_seasonal_naive_lag_365", args.interval_windows, **snapshot)
+        benchmark_qs = residual_quantiles(grid_path, "seasonal_naive_lag_52", args.interval_windows, **snapshot)
         interval_meta[str(horizon)] = {
             "grid": str(grid_path),
             "n_windows": int(final_qs["n_windows"]),
@@ -210,7 +229,7 @@ def main() -> None:
             challenger_model = "challenger_26w_pool_median_trend_seasonal"
             challenger_forecast = trend_seasonal_pool_median_forecast(daily, weekly, dates, horizon, args.weekly_freq)
             challenger_grid = trend_seasonal_grid_path_for_horizon(horizon)
-            challenger_qs = residual_quantiles(challenger_grid, "pool_median", args.interval_windows)
+            challenger_qs = residual_quantiles(challenger_grid, "pool_median", args.interval_windows, **snapshot)
             interval_meta[str(horizon)]["challenger_grid"] = str(challenger_grid)
             rows.extend(rows_for_model(challenger_model, dates, challenger_forecast, challenger_qs, training_cutoff, args.interval_mode, args.shrinkage_k))
 
@@ -223,6 +242,7 @@ def main() -> None:
         "run_id": datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
         "created_at": datetime.now(timezone.utc).isoformat(),
         "training_cutoff": str(training_cutoff.date()),
+        "sales_sha256": sales_hash,
         "horizons": horizons,
         "weekly_freq": args.weekly_freq,
         "models": sorted(out["model_name"].unique().tolist()),

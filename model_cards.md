@@ -1,6 +1,15 @@
 # Production Model Cards
 
-Last updated: 2026-09-25
+Last updated 2026-12-15
+
+The [December refresh](model_usage_plan.md#december-refresh-and-interval-correction)
+supersedes all earlier daily and weekly interval coverage estimates below.
+Keep daily lag 364 and weekly reaggregated lag 365 for points. Treat both
+marginal and cumulative bands as diagnostic due to undercoverage.
+On October 19 and November 16 origins, the 28-day 75/25 naive/NeuralProphet
+trend blend averaged 8.64% WAPE versus 9.05% for naive/TimesFM and 9.77%
+for naive. Both blends lost the November window. Two windows are insufficient
+for promotion.
 
 Validation fold note: every WAPE/bias claim below should be read with its fold count. The latest 28/91 phase-1 and foundation reruns used 3 rolling cutoffs per horizon, phase 3 trained stack weights on the earlier aligned cutoff and evaluated on 2 held-out cutoffs, and phase 5 used 1 final holdout. The latest 180/365 validation used 3 rolling cutoffs per horizon. Fewer-fold sensitivity tests can make `seasonal_naive_lag_364` win; treat those as sensitivity checks unless the ensemble candidates are rebuilt and scored on the same folds.
 

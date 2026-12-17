@@ -1,6 +1,110 @@
 # Forecasting and Counterfactual Model Usage Plan
 
-Last updated: 2026-09-25 (NeuralProphet 365-day check; production recommendations unchanged)
+Last updated 2026-12-15. Production point models remain unchanged.
+
+## Adaptive interval calibration
+
+Run the December study below and filter `candidate_intervals.csv` to
+`method=adaptive`. At each cutoff, compute absolute errors summed over
+the trailing 84 days or 12 complete weeks, divided by summed forecasts.
+Use the same seasonal lags and weekly aggregation as the point forecasts.
+Compare that rate with the corresponding rate over the completed `recent8`
+paths. Multiply each half-width by the average of 1 and the rate ratio
+before clipping at zero. The same factor adjusts separately calibrated
+terminal totals. A zero historical error rate leaves widths unchanged.
+
+| Horizon | 80% coverage | 95% coverage | 80% score change vs recent8 | 95% score change vs recent8 |
+|---|---:|---:|---:|---:|
+| 28 days | 81.0% | 94.1% | −2.0% | −1.4% |
+| 91 days | 83.6% | 93.8% | −2.8% | −3.2% |
+| 180 days | 86.4% | 94.5% | −4.3% | −3.6% |
+| 365 days | 86.3% | 94.3% | −13.2% | −6.5% |
+| 4 weeks | 83.8% | 94.1% | −3.0% | −1.3% |
+| 12 weeks | 82.2% | 92.5% | −5.0% | −2.9% |
+| 26 weeks | 86.5% | 96.2% | −11.4% | −11.2% |
+| 52 weeks | 89.0% | 93.5% | −22.4% | −16.2% |
+
+Keep adaptive bands as a challenger. Lower scores on the full sample did
+not consistently carry over to 2026 origins. At 95%, scores worsened on
+five of six available horizons. The 12-week band covered only 87.0%.
+The 180-day total covered just four of six at 80% and five of six at 95%.
+Neither annual horizon has mature 2026 origins. Compare the frozen December
+bands with incoming actuals before changing production.
+
+## December interval history study
+
+Run `python run_interval_study.py` against the December refresh and local
+`outputs_interval_study_20261215/history.csv`. The accompanying `history.sql`
+pulls daily US HFO sales from 2018 through January 2022. All 31 overlap dates
+matched exactly. The refresh supplies 2022 onward. The study extends the same
+28-day origin grids backward using one lag year and checks reconstructed
+forecasts and actuals against the saved grids. All comparisons below use the
+same evaluation origins as the December baseline below.
+
+Keep `recent8` as a challenger. It uses up to eight completed windows, with
+four required. Within successive 28-day or four-week lead blocks, divide
+absolute errors by each block's mean forecast. Scale the pooled 80th and
+95th percentiles by the new block mean to form symmetric bands around the
+unchanged forecast. For totals, use absolute relative errors of whole paths.
+
+| Horizon | Challenger 80% coverage | Challenger 95% coverage | 80% score change vs baseline |
+|---|---:|---:|---:|
+| 28 days | 80.7% | 94.9% | +7% |
+| 91 days | 85.0% | 94.0% | −7% |
+| 180 days | 87.7% | 95.5% | −19% |
+| 365 days | 90.7% | 97.0% | −16% |
+| 4 weeks | 80.1% | 95.6% | +12% |
+| 12 weeks | 82.2% | 93.6% | −5% |
+| 26 weeks | 89.7% | 97.4% | −37% |
+| 52 weeks | 93.3% | 97.5% | −27% |
+
+In `summary.csv`, width and interval score are normalized by summed actuals.
+Score adds twice the distance outside the band divided by the nominal miss
+rate to width. Lower is better. The pooled symmetric additive control
+(`symmetric`) scored worse at 80% than `recent8` across all eight horizons.
+Using all available paths (`full`) inflated 95% widths by 2.5–3.5 times
+relative to dropping paths with any target or lag date in 2020–21 (`clean`).
+At 365 days and 52 weeks no complete pre-pandemic path fit the grid.
+There `clean` and using only sales from 2022 onward (`post2021`) coincide.
+
+For terminal totals, `recent8` covered 21/23 at 180 days and 9/9 at 365 days
+at 80%. Normalized widths rose from 4.5% to 18.8% and 5.1% to 24.5%.
+These overlapping origins offer little independent evidence. In the
+`origins_2026.csv` subset, 26-week marginal coverage fell to 68.5% at 80%,
+and neither annual horizon had a completed forecast issued in 2026.
+Score the frozen `candidate_intervals.csv` as new actuals arrive before
+changing defaults. All study files remain local.
+
+## December refresh and interval correction
+
+Use the local `outputs_refresh_20261215/` packages for the December refresh.
+Daily sales run through December 14 and complete Wednesday-ending weeks through
+December 9. See [DATA.md](DATA.md) for scope. The August and earlier runs below
+are historical. The corrected results supersede earlier marginal interval coverage
+and interval-mode comparisons, including the June and July sweeps.
+
+Only complete windows ending by each forecast origin enter calibration. The
+global method uses up to eight such windows, with four required in backtests.
+Point metrics use the last five rolling folds. Coverage uses all eligible
+origins and measures individual days or weeks. Longer windows overlap heavily.
+
+| Horizon | Mean WAPE | Signed bias | Coverage origins | 80% coverage | 95% coverage |
+|---|---:|---:|---:|---:|---:|
+| 28 days | 8.98% | +3.52% | 34 | 73.5% | 93.3% |
+| 91 days | 7.95% | +2.44% | 29 | 67.3% | 92.6% |
+| 180 days | 7.23% | +0.79% | 23 | 60.0% | 93.2% |
+| 365 days | 7.18% | −0.21% | 9 | 63.6% | 95.8% |
+| 4 weeks | 6.31% | +3.35% | 34 | 66.9% | 88.2% |
+| 12 weeks | 5.82% | +2.18% | 30 | 56.9% | 84.7% |
+| 26 weeks | 4.07% | +0.04% | 22 | 46.5% | 81.8% |
+| 52 weeks | 4.24% | −0.33% | 10 | 48.5% | 84.4% |
+
+Treat bands as diagnostic. The separate cumulative relative method using the
+latest eight paths covered only 4/23 terminal 180-day totals at 80% and 5/23 at
+95%. Both bands missed all nine 365-day totals. Avoid summing daily endpoints.
+The frozen 75/25 naive/TimesFM blend improved mean WAPE on three new 28-day
+origins (9.20% to 8.38%, two wins) and one 91-day origin (8.83% to 8.33%).
+These are retrospective grid results using the December data vintage.
 
 This document describes which validated models and ensembles to use for different project types, and how to implement each workflow with the current bakeoff pipeline.
 

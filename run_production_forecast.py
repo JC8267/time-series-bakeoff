@@ -19,6 +19,7 @@ rule. Grids are discovered via outputs_multifold_*_validation/ manifests.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,6 +29,7 @@ import pandas as pd
 
 from experiment_registry import append_experiment
 from run_bakeoff import load_openings, load_sales, seasonal_naive, set_seeds
+from run_interval_coverage_backtest import check_calibration_actuals, completed_window_ends, grid_matches_snapshot
 
 
 BLEND_NAIVE_WEIGHT = 0.75
@@ -44,11 +46,13 @@ def seasonal_segment(ds: pd.Series) -> pd.Series:
     return np.where(dates.dt.month.isin([11, 12]), "holiday_weeks", "rest_weeks")
 
 
-def discover_grids() -> dict[int, Path]:
+def discover_grids(as_of: pd.Timestamp | None = None, sales_hash: str | None = None) -> dict[int, Path]:
     grids = {}
     ranks = {}
     for manifest_path in sorted(Path(".").glob("outputs_multifold_*_validation/manifest.json")):
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if not grid_matches_snapshot(manifest, as_of, sales_hash):
+            continue
         grid_path = manifest_path.parent / "multifold_grid_predictions.csv"
         horizon = int(manifest["horizon"])
         rank = (str(manifest.get("training_cutoff", "")), str(manifest.get("created_at", "")))
@@ -91,23 +95,29 @@ def blend_from_wide(wide: pd.DataFrame) -> np.ndarray:
     return BLEND_NAIVE_WEIGHT * wide["seasonal_naive_lag_364"].to_numpy() + (1 - BLEND_NAIVE_WEIGHT) * wide["timesfm_2_5"].to_numpy()
 
 
-def residual_quantiles(grid_path: Path, interval_windows: int, horizon: int | None = None) -> dict[str, np.ndarray]:
+def residual_quantiles(
+    grid_path: Path, interval_windows: int, horizon: int, *, as_of: pd.Timestamp, actuals: pd.Series | None = None
+) -> dict:
     if interval_windows <= 0:
         raise ValueError("--interval-windows must be positive.")
     preds = pd.read_csv(grid_path, parse_dates=["cutoff", "ds"])
-    if horizon is not None:
-        if "horizon_step" not in preds:
-            raise ValueError(f"{grid_path} is missing horizon_step.")
-        preds = preds[preds["horizon_step"].le(horizon)].copy()
+    if "horizon_step" not in preds:
+        raise ValueError(f"{grid_path} is missing horizon_step.")
+    preds = preds[preds["horizon_step"].le(horizon)].copy()
     if preds.empty:
         raise ValueError(f"{grid_path} has no calibration rows for horizon {horizon}.")
     wide = preds.pivot_table(index=["cutoff", "ds", "actual"], columns="model_name", values="forecast").reset_index()
     if "seasonal_naive_lag_364" not in wide.columns:
         raise ValueError(f"{grid_path} is missing seasonal_naive_lag_364 grid forecasts.")
-    recent_cutoffs = sorted(wide["cutoff"].unique())[-interval_windows:]
+    ends = completed_window_ends(wide.dropna(subset=["seasonal_naive_lag_364"]), horizon)
+    recent_cutoffs = ends[ends.le(as_of)].tail(interval_windows).index
+    if recent_cutoffs.empty:
+        raise ValueError(f"{grid_path} has no complete calibration windows by {as_of.date()}.")
     recent = wide[wide["cutoff"].isin(recent_cutoffs)]
+    if actuals is not None:
+        check_calibration_actuals(recent, actuals)
     pairs = [("seasonal_naive", recent["seasonal_naive_lag_364"].to_numpy())]
-    if "timesfm_2_5" in wide.columns:
+    if "timesfm_2_5" in recent and recent["timesfm_2_5"].notna().all():
         pairs.append(("blend", blend_from_wide(recent)))
     out = {}
     for name, forecast in pairs:
@@ -354,7 +364,8 @@ def main() -> None:
     horizons = parse_horizons(args.horizons)
     df = load_sales(Path(args.sales_csv))
     training_cutoff = df["ds"].max()
-    grids = discover_grids()
+    sales_hash = hashlib.sha256(Path(args.sales_csv).read_bytes()).hexdigest()
+    grids = discover_grids(training_cutoff, sales_hash)
     calibrations = {}
     interval_meta = {}
     grid_sources: dict[int, tuple[int, Path]] = {}
@@ -362,7 +373,7 @@ def main() -> None:
     for horizon in horizons:
         source_horizon, grid_path = resolve_grid(grids, horizon)
         grid_sources[horizon] = (source_horizon, grid_path)
-        qs = residual_quantiles(grid_path, args.interval_windows, horizon)
+        qs = residual_quantiles(grid_path, args.interval_windows, horizon, as_of=training_cutoff, actuals=df.set_index("ds")["y"])
         calibrations[horizon] = qs
         interval_meta[str(horizon)] = {
             "grid": str(grid_path),
@@ -472,6 +483,7 @@ def main() -> None:
         "run_id": run_id,
         "created_at": created_at.isoformat(),
         "training_cutoff": str(training_cutoff.date()),
+        "sales_sha256": sales_hash,
         "grain": "daily",
         "horizons": horizons,
         "models": sorted(set(out["model_name"]).union(row["model_name"] for row in challenger_rows)),

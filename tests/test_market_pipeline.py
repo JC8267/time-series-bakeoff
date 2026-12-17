@@ -70,11 +70,14 @@ def test_grid_discovery_prefers_latest_training_cutoff(tmp_path, monkeypatch) ->
     for name, cutoff in (("old", "2026-04-01"), ("new", "2026-08-29")):
         output = tmp_path / f"outputs_multifold_28d_{name}_validation"
         output.mkdir()
-        (output / "manifest.json").write_text(json.dumps({"horizon": 28, "training_cutoff": cutoff}), encoding="utf-8")
+        manifest = {"horizon": 28, "training_cutoff": cutoff, "cache_signature": {"sales_sha256": name}}
+        (output / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
         (output / "multifold_grid_predictions.csv").touch()
     monkeypatch.chdir(tmp_path)
 
     assert discover_grids()[28].parent.name == "outputs_multifold_28d_new_validation"
+    assert discover_grids(as_of=pd.Timestamp("2026-04-01"))[28].parent.name == "outputs_multifold_28d_old_validation"
+    assert discover_grids(sales_hash="old")[28].parent.name == "outputs_multifold_28d_old_validation"
 
 
 def test_degraded_timesfm_grid_is_not_eligible_for_diagnostics(tmp_path) -> None:
@@ -105,7 +108,7 @@ def test_production_main_emits_final_only_custom_horizon(tmp_path, monkeypatch) 
                     "cutoff": cutoff,
                     "ds": cutoff + pd.Timedelta(days=step),
                     "horizon_step": step,
-                    "actual": 100.0 + step,
+                    "actual": 1000.0 + sales_dates.get_loc(cutoff) + step,
                     "model_name": "seasonal_naive_lag_364",
                     "forecast": 95.0 + step,
                 }
@@ -116,7 +119,7 @@ def test_production_main_emits_final_only_custom_horizon(tmp_path, monkeypatch) 
                     "cutoff": cutoff,
                     "ds": cutoff + pd.Timedelta(days=step),
                     "horizon_step": step,
-                    "actual": 100.0 + step,
+                    "actual": 1000.0 + sales_dates.get_loc(cutoff) + step,
                     "model_name": "timesfm_2_5",
                     "forecast": 90.0 + step,
                 }
