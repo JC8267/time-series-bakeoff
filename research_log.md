@@ -74,14 +74,38 @@ What we learned:
   91 and 180 days the extra gain is not distinguishable from zero. Its regenerated
   forecasts match every saved one to within one part in a million.
 - **NeuralProphet** is weaker than TimesFM in every blend and depends on its random
-  start. The saved runs did not fix the PyTorch seed. Refitting October 19, 2026 moved
-  the forecast by about 20% and that window's 75/25 blend from 7.33% to 10.07% WAPE.
-  The September result in its favor may have been a lucky draw. The new script fixes
-  the seed, but each path is still one draw.
+  start. The saved runs did not fix the PyTorch seed. The new script does, but each
+  path is still one draw. See the seed check below.
 - **January 2** keeps last year's January 3 effect as well as its own. Moving that
   effect too was slightly worse at every horizon, so the rule was left alone.
 - **Rejected in a quick screen:** averaging two or three prior years' daily patterns,
   separate Store and Online forecasts, and a 40% or larger recent-sales weight.
+
+### NeuralProphet seed check
+
+Each of the 48 cutoffs at 28 days was refitted with five seeds. The gap is between the
+highest and lowest 28-day total.
+
+| Cutoff year | Median gap between seeds |
+|---|---:|
+| 2023 | 16.9% |
+| 2024 | 14.1% |
+| 2025 | 3.0% |
+| 2026 | 1.9% |
+
+- Over all cutoffs the median gap was 5.2%, the 90th percentile 16.8% and the largest
+  30%. Backtest scores from 2023 and 2024 therefore partly reflect the seed.
+- October 19, 2026 is an extreme case. Refitting it moved the forecast by about 20% and
+  that window's 75/25 blend from 7.33% to 10.07% WAPE. Across 30 seeds its total ranged
+  from 1.8% below to 22.8% above the saved run.
+- The frozen 28-day path from December 14 looks representative. Its five seeds differ by
+  1.9%, and the frozen one is 0.4% above the average of the other four.
+- The September lead over the TimesFM blend was 0.07 points of WAPE. A different seed
+  could plausibly erase it.
+- These refits were a one-off check and are not saved in an output folder. Averaging
+  about five seeds would steady the forecast, but it would be a new recipe.
+
+### Limits
 
 The dates, the 56-day window, the 25% weight and the holiday protection were chosen
 after seeing these errors. The intervals do not correct for that. All rules are

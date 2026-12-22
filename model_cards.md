@@ -537,7 +537,7 @@ Notes:
 - Fixed 75/25 naive/AR blend: 0.06070 at 28d and 0.07247 at 91d; reject both. The registered three-member 28d naive/TimesFM/trend blend scores 0.05629, a small diagnostic improvement over naive/TimesFM; the two blends involving AR lose. At 91d all registered NeuralProphet ensembles trail naive/TimesFM.
 - The 91d November/December slice is difficult for both NeuralProphet versions: trend WAPE 0.21024 and AR 0.20385 versus 0.11733 for naive. The 28d windows contain no November/December dates. Mean run time per fitted cutoff was about 19-27 seconds depending on horizon/configuration.
 
-Production read: preserve the 28d trend blend only as a candidate for frozen fresh confirmation. Its WAPE edge over the TimesFM blend is 0.00067 on previously seen windows, and several formulas were screened. Do not promote or claim 91d benefit. Update 2026-12-22: the recipe never fixed the PyTorch seed, and refitting one saved window moved its forecast by about 20%. TimesFM was better in every new blend. See the [holiday study](research_log.md#holiday-recent-sales-and-model-blends).
+Production read: preserve the 28d trend blend only as a candidate for frozen fresh confirmation. Its WAPE edge over the TimesFM blend is 0.00067 on previously seen windows, and several formulas were screened. Do not promote or claim 91d benefit. Update 2026-12-22: the recipe never fixed the PyTorch seed, so forecasts depend on the random start. Across five seeds the 28-day total varied by a median of 1.9% at 2026 cutoffs and 16.9% at 2023 cutoffs. TimesFM was better in every new blend. See the [seed check](research_log.md#neuralprophet-seed-check).
 
 ### 365-day check — 2026-09-25
 
