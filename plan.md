@@ -262,7 +262,8 @@ These are follow-on experiments, not prerequisites for the initial screen.
 - Promote per horizon only when statistical evidence, practical thresholds and
   operational requirements pass. Do not require a candidate to win every horizon.
 - After code changes, run relevant regression tests and the full project suite
-  before handoff. Update `model_cards.md` and `model_usage_plan.md`; rebuild
+  before handoff. Record results in `research_log.md` and current guidance in
+  `model_cards.md` and `model_usage_plan.md`; rebuild
   `RUN_INDEX.md` after new runs. Record each recipe and verdict in the registration
   log. Do not commit/push unrelated working-tree changes.
 
@@ -302,7 +303,7 @@ active September handoff above for current work.
 
 ## Ground rules (non-negotiable)
 
-- **Data safety:** the repo is private (`JC8267/time-series-bakeoff`) but sales CSVs,
+- **Data safety:** the repo is public (`JC8267/time-series-bakeoff`), so sales CSVs,
   `outputs_*` directories, and any file containing absolute dollar figures must NEVER
   be committed or pushed. Run summaries and docs report relative metrics only
   (WAPE, bias pct, coverage). Absolute values stay in gitignored output CSVs.
@@ -367,7 +368,7 @@ Steps:
      `run_weekly_production_forecast.py`, `run_production_forecast.py`,
      interval tests)
    - docs (`model_cards.md`, `model_usage_plan.md`, `RUN_INDEX.md` if regenerated)
-4. Push to `main` (repo is private; code/docs only).
+4. Push to `main` (repo is public; code/docs only).
 
 Acceptance: clean `git status` (aside from gitignored outputs), tests green, pushed.
 

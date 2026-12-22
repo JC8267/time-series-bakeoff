@@ -1,6 +1,6 @@
 # Forecasting and Counterfactual Model Usage Plan
 
-Last updated 2026-12-18. Production point models remain unchanged.
+Last updated 2026-12-22. Production point models remain unchanged. Cumulative totals now default to a centered 80% band.
 
 This document describes which validated models and ensembles to use for different project types, and how to implement each workflow with the current bakeoff pipeline.
 
@@ -10,14 +10,34 @@ Dated studies, superseded results and run folders are in the [research log](rese
 
 | Use case | Production model | Interval guidance | Challengers being tracked |
 |---|---|---|---|
-| Daily total sales, 1-365 days | `seasonal_naive_lag_364` | `global` bands from up to 8 completed windows. Treat as diagnostic: December coverage was 60.0-73.5% at the 80% level and 92.6-95.8% at the 95% level. | Points: calendar-aware lag 364, the frozen 75/25 naive/TimesFM blend and, at 28 days, the 75/25 naive/NeuralProphet trend blend. Bands: `recent8`, `adaptive`, `calendar_adaptive` and `calendar_recent8`. |
+| Daily total sales, 1-365 days | `seasonal_naive_lag_364` | `global` bands from up to 8 completed windows. Treat as diagnostic: December coverage was 60.0-73.5% at the 80% level and 92.6-95.8% at the 95% level. | Frozen from December 14: calendar-aware lag 364 with `calendar_adaptive` bands. Packaged separately: the 75/25 naive/TimesFM blend. At 28 days the 75/25 naive/NeuralProphet trend blend needs more windows. |
 | Weekly total sales, 4, 12, 26 and 52 weeks | `daily_reagg_seasonal_naive_lag_365` | `global` bands from up to 8 completed windows. Treat as diagnostic: December coverage was 46.5-66.9% at the 80% level and 81.8-88.2% at the 95% level. | Bands: `recent8` and `adaptive`. The packaged 26-week `pool_median` failed confirmation and is a diagnostic row only. |
-| Cumulative daily totals | `seasonal_naive_lag_364`, summed without a bias correction | Diagnostic only. Do not sum daily endpoints. | Totals: the half-gap correction at 28 and 91 days, the persistence, magnitude and decay rules, and the nested 28-day selector. Bands: the centered two-component simulation at 28-180 days and the other December candidates. |
+| Cumulative daily totals | `seasonal_naive_lag_364`, summed without a bias correction | Centered 80% band at 180 and 365 days. Diagnostic only. Do not sum daily endpoints. | Frozen from December 14: the magnitude rule at 28 days and the averaged correction at 28, 91 and 180 days. |
 | Individual trade areas, 28 and 91 days | `market_timesfm` | None recorded | None recorded |
 | bu-total or like-for-like aggregate | Seasonal naive on the aggregate series | None recorded | None recorded |
 | Opening scenarios, not a pure accuracy forecast | 28 days: `final_28d_extra_trees_opening_timesfm_pool`. 180 days: `final_180d_hist_gradient_boosting_opening_sensitive`. 365 days: `final_365d_hist_gradient_boosting_opening_sensitive`. | None recorded | None recorded |
 
-<!-- challengers -->
+### Frozen challengers
+
+`freeze_challengers.py` saves each challenger's forecasts before their actuals
+arrive. The first set uses sales through December 14, 2026. Its rules, file hash
+and review rule are in
+[challengers_20261214.json](registrations/challengers_20261214.json).
+
+| Challenger | Horizons | Judged on | Change to the December 14 total |
+|---|---|---|---:|
+| `calendar` | 28, 91, 180, 365 days | Daily WAPE | 0.0% |
+| `calendar_magnitude` | 28 days | Total error | −2.9% |
+| `calendar_grid_average` | 28, 91, 180 days | Total error | −1.6%, −1.4%, −1.1% |
+
+- The first 28-day window closes on January 11, 2027.
+- Freeze a new set after each refresh, at 28-day steps. Review after six
+  non-overlapping 28-day windows.
+- Promote a challenger only if its pooled loss is lower, at least four of six
+  windows improve, and dropping its best window does not reverse the result.
+- The nested selector, half-gap, persistence and decay corrections are no longer
+  tracked. The [robustness review](research_log.md#robustness-review-and-frozen-challengers)
+  gives the reasons.
 
 ## Current Validated Winners
 
@@ -122,7 +142,22 @@ The phase-6 package (`run_phase6.py`, see Implementation Commands below) remains
 
 Treat bands as diagnostic. Avoid summing daily endpoints. Coverage is in the [December refresh](research_log.md#december-refresh-and-interval-correction).
 
-<!-- cumulative-intervals -->
+`run_production_forecast.py` writes one 80% band each for the 180- and 365-day
+totals. The default `centered` mode takes the 80th percentile of the absolute
+relative errors of the last eight complete windows and applies it on both sides
+of the forecast. There is no 95% band because eight overlapping windows cannot
+support one.
+
+| Total, 80% band | `centered` | `relative` (old default) |
+|---|---:|---:|
+| 180 days | 21 of 23 | 4 of 23 |
+| 365 days | 9 of 9 | 0 of 9 |
+
+These origins cover about four separate 180-day periods and one 365-day period.
+The band also follows recent errors. On December 14 it was only ±1.6% at 180 days
+and ±1.3% at 365 days because the last eight windows were calm. Calibrating on all
+windows clear of 2020–21 gives about ±12% at both horizons. Use that wider range
+when a sudden shift like 2024 would matter to the decision.
 
 ### 2. Like-for-like demand forecasting
 
@@ -309,7 +344,17 @@ Use these rules when reading or reporting a validation result.
 - When fold count is reduced, report the result as a sensitivity check rather than a replacement recommendation unless phase 3/phase 5 are rerun under the same fold design.
 - Weekly `data_gap_filled_flag` is summed into weekly rows but not consumed by model scoring or weighting. Multi-fold manifests and summaries now disclose the fill strategy and count and warn that affected rows are unweighted. Current weekly runs had `missing_days_filled = 0`; if a future run fills dates, inspect its audit and treat the metrics as sensitivity evidence unless those weeks are down-weighted.
 
-<!-- robustness -->
+### 8. Evidence needed for a correction or band
+
+Run `python study_significance.py` after the study scripts. It scores every
+challenger with and without windows that touch 2024, and gives a block-bootstrap
+interval and the number of non-overlapping periods.
+
+- Quote both samples. Most of the bias-correction gain comes from 2024.
+- Treat fewer than ten non-overlapping periods as a rough guide only. No 365-day
+  comparison has enough periods to support a decision.
+- The intervals do not protect a rule that was chosen after seeing the results.
+  Those rules need frozen forecasts.
 
 ## Market-Level (Trade-Area) Forecasting
 
@@ -328,6 +373,22 @@ Notes:
 - Opening lift for scenario work comes from `estimate_market_opening_lift.py` (within-market ecomm-baseline counterfactual), not from these forecast models.
 
 ## Implementation Commands
+
+Freeze the challengers for a new cutoff, then score them once sales arrive. The
+refresh folder needs `daily_sales.csv`, the daily validation grids and a production
+package built from the same sales file:
+
+```powershell
+python freeze_challengers.py --refresh-dir outputs_refresh_YYYYMMDD
+python run_forecast_monitor.py `
+  --forecast-csv outputs_challengers_20261214/challenger_forecasts.csv `
+  --registration registrations/challengers_20261214.json `
+  --sales-csv <refreshed daily_sales.csv> `
+  --log-csv outputs_challengers_monitor/monitoring_log.csv
+```
+
+The monitor stops if the forecast file has changed since registration. It scores
+a total only when every day in its window has an actual.
 
 ### Full opening-aware bakeoff
 
@@ -515,6 +576,12 @@ Suggested table:
 | Upper interval | |
 
 ## Near-Term Improvements
+
+Next steps for the December challengers:
+
+1. After January 11, 2027, refresh sales and score the frozen set with the
+   monitor command in [Implementation Commands](#implementation-commands).
+2. Freeze the next set from the same refresh.
 
 The active implementation handoff is [Active handoff — 2026-09-08](plan.md#active-handoff--2026-09-08).
 Items 1-3 completed cumulative-interval leakage repair, refreshed challenger

@@ -50,6 +50,18 @@ Build the legacy stack/ML sensitivity package (demoted models — NOT production
 python run_phase6.py --sales-csv daily_sales_data.csv --opening-info opening_info.csv --phase3-metadata outputs_opening_phase3_timesfm/phase3_metadata.json --phase4-predictions outputs_opening_phase4_timesfm/phase4_calibrated_predictions.csv --horizons 28,91 --output-dir outputs_opening_phase6_timesfm_updated
 ```
 
+## Challengers and Studies
+
+```powershell
+python freeze_challengers.py --refresh-dir outputs_refresh_YYYYMMDD   # save challenger forecasts before actuals arrive
+python study_significance.py                                         # score every study with and without 2024
+```
+
+Score a frozen set with `run_forecast_monitor.py --registration`. The rules and the
+full command are in `model_usage_plan.md`. The `run_*_backtest.py`, interval and
+simulation studies share the sales loader in `study_data.py`. `DATA.md` explains how
+to rebuild the inputs.
+
 ## Market-Level Pipeline
 
 ```powershell

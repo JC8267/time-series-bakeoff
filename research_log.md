@@ -6,6 +6,7 @@ Dates come from the text or from the commit that added it.
 
 | Date | Entry |
 |---|---|
+| 2026-12-22 | [Robustness review and frozen challengers](#robustness-review-and-frozen-challengers) |
 | 2026-12-18 | [Nested rolling bias selection](#nested-rolling-bias-selection) |
 | 2026-12-17 | [Conditional bias corrections](#conditional-bias-corrections) |
 | 2026-12-17 | [Predicting sustained forecast bias](#predicting-sustained-forecast-bias) |
@@ -28,6 +29,55 @@ Dates come from the text or from the commit that added it.
 | 2026-06-24 to 2026-06-25 | [Weekly-grain validation](#weekly-grain-validation) |
 | 2026-06-10 | [June 10 multi-fold validation and fold-count caveat](#june-10-multi-fold-validation-and-fold-count-caveat) |
 | 2026-06-10 | [Model additions](#model-additions) |
+
+## Robustness review and frozen challengers
+
+Date: 2026-12-22. Sales still end on December 14, 2026.
+
+`study_significance.py` rescored the December studies with and without windows
+that touch 2024. Results are in `outputs_study_significance/`. The table shows
+the change in total error against the calendar forecast, in percentage points,
+with a 95% block-bootstrap interval. Negative is better. All rows use the matched
+grid.
+
+| Correction | Sample | 28 days | 91 days | 180 days |
+|---|---|---:|---:|---:|
+| Origins (separate periods) | all | 40 (40) | 35 (9) | 29 (5) |
+| | without 2024 | 26 (26) | 23 (6) | 20 (3) |
+| Magnitude | all | −2.90 (−4.15 to −1.74) | −3.06 (−5.69 to −0.68) | −2.54 (−5.89 to +0.07) |
+| | without 2024 | −0.41 (−1.01 to +0.09) | −0.35 (−1.04 to 0.00) | +0.02 (−0.28 to +0.35) |
+| Nested selector | all | −4.06 (−6.40 to −2.02) | −2.78 (−6.06 to −0.05) | +0.09 (−1.01 to +1.23) |
+| | without 2024 | −0.04 (−0.81 to +0.75) | +0.12 (−0.42 to +0.64) | +0.81 (−0.02 to +1.99) |
+| Average of 96 settings | all | −3.05 (−4.44 to −1.80) | −2.83 (−5.24 to −0.68) | −2.18 (−4.76 to −0.10) |
+| | without 2024 | −0.41 (−0.92 to +0.02) | −0.40 (−0.98 to −0.03) | −0.20 (−0.52 to +0.05) |
+
+The 28-day intervals treat each origin as separate, although the 2024 shift lasted
+about a year, so they are too narrow. At 365 days there are only one or two
+separate periods and no interval is given.
+
+What changed as a result:
+
+- **Nested selector:** no longer tracked. It has no gain outside 2024. At 180 days
+  it switched to a full-strength correction in September 2024 and carried cuts of
+  about 7% into early 2025.
+- **Averaged correction:** added as `grid_average` in `run_nested_bias.py` and
+  frozen as a challenger. It was chosen after its backtest was seen.
+- **Annual totals:** the 0.97% calendar WAPE below covers only origins from
+  November 2024 onward, because the study waits for eight training windows. The
+  longer sample in `extended_clean.csv` starts in May 2023 and gives 7.21% for
+  calendar and 5.62% for magnitude. That is about three separate periods, so
+  neither result settles whether to correct annual totals.
+- **Daily calendar rules:** the clearest gain that holds up. On the clean grid daily
+  WAPE falls by 0.59 points at 28 days (0.22 to 1.06) and 0.58 at 91 days (0.27 to
+  0.89) without 2024. Weekly gains are not reliable, so weekly stays on lag 365.
+- **Simulated totals:** the two-component and seven-day block bands have no
+  consistent advantage across grids. Neither is tracked.
+- **Production totals:** the default band is now `centered`, the same rule as
+  `recent8`. See the [usage plan](model_usage_plan.md#intervals-for-cumulative-totals).
+
+`run_bias_backtest.py` now writes the longer sample that `extended_check.py`
+produced. Every study reads sales through `study_data.py`, accepts `--end`, and
+saves a manifest.
 
 ## Nested rolling bias selection
 

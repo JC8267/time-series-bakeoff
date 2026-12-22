@@ -5,7 +5,8 @@ Last updated 2026-12-15
 The [December refresh](research_log.md#december-refresh-and-interval-correction)
 supersedes all earlier daily and weekly interval coverage estimates below.
 Keep daily lag 364 and weekly reaggregated lag 365 for points. Treat both
-marginal and cumulative bands as diagnostic due to undercoverage.
+marginal and cumulative bands as diagnostic due to undercoverage. Since
+2026-12-22 cumulative totals use a [centered 80% band](model_usage_plan.md#intervals-for-cumulative-totals).
 On October 19 and November 16 origins, the 28-day 75/25 naive/NeuralProphet
 trend blend averaged 8.64% WAPE versus 9.05% for naive/TimesFM and 9.77%
 for naive. Both blends lost the November window. Two windows are insufficient

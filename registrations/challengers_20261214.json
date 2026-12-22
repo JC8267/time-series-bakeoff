@@ -1,0 +1,100 @@
+{
+  "run_id": "challengers_20261214",
+  "registered_at": "2026-12-22T15:08:51.293786+00:00",
+  "status": "frozen_before_scoring",
+  "origin": "2026-12-14",
+  "timing": "Sales through 2026-12-14 were available. 7 later days had passed at registration, but their sales were not in the data.",
+  "sales_sha256": "6c2016056fe81ec9df405a060483723cd72634156812d696263937a3908dbd4b",
+  "history_sha256": "c08ee2ed35fa08932a62eb398ac09caa93303e4fb2db63997b84904a4e8be703",
+  "production_run_id": "20261215T151909Z",
+  "code": {
+    "commit": "e8c14c068cc2707454fc9c74b32bf38a482726e8",
+    "modified": false
+  },
+  "forecast_file": {
+    "name": "challenger_forecasts.csv",
+    "sha256": "158e3f17c68913a57bf8d289683c6afdf343fcc04f43256e257dc18f00bebd01",
+    "rows": 1667
+  },
+  "trailing_84_day_gap_pct": -5.89,
+  "models": {
+    "final_28d_seasonal_naive_production": {
+      "horizon_days": 28,
+      "matures": "2027-01-11",
+      "total_vs_production_pct": 0.0
+    },
+    "challenger_28d_calendar": {
+      "horizon_days": 28,
+      "matures": "2027-01-11",
+      "total_vs_production_pct": 0.0
+    },
+    "challenger_28d_calendar_magnitude": {
+      "horizon_days": 28,
+      "matures": "2027-01-11",
+      "total_vs_production_pct": -2.94
+    },
+    "challenger_28d_calendar_grid_average": {
+      "horizon_days": 28,
+      "matures": "2027-01-11",
+      "total_vs_production_pct": -1.64
+    },
+    "final_91d_seasonal_naive_production": {
+      "horizon_days": 91,
+      "matures": "2027-03-15",
+      "total_vs_production_pct": 0.0
+    },
+    "challenger_91d_calendar": {
+      "horizon_days": 91,
+      "matures": "2027-03-15",
+      "total_vs_production_pct": 0.0
+    },
+    "challenger_91d_calendar_grid_average": {
+      "horizon_days": 91,
+      "matures": "2027-03-15",
+      "total_vs_production_pct": -1.38
+    },
+    "final_180d_seasonal_naive_production": {
+      "horizon_days": 180,
+      "matures": "2027-06-12",
+      "total_vs_production_pct": 0.0
+    },
+    "challenger_180d_calendar": {
+      "horizon_days": 180,
+      "matures": "2027-06-12",
+      "total_vs_production_pct": 0.0
+    },
+    "challenger_180d_calendar_grid_average": {
+      "horizon_days": 180,
+      "matures": "2027-06-12",
+      "total_vs_production_pct": -1.14
+    },
+    "final_365d_seasonal_naive_production": {
+      "horizon_days": 365,
+      "matures": "2027-12-14",
+      "total_vs_production_pct": 0.0
+    },
+    "challenger_365d_calendar": {
+      "horizon_days": 365,
+      "matures": "2027-12-14",
+      "total_vs_production_pct": 0.0
+    }
+  },
+  "rules": {
+    "calendar": "Seasonal naive lag 364 with Easter, Memorial Day, Labor Day and Thanksgiving weeks aligned, and July 4, Christmas and New Year's Day effects moved to their date. See run_calendar_backtest.py.",
+    "calendar_magnitude": "Calendar path times 1 + half the trailing 84-day sales gap, only when the gap is at least 5%.",
+    "calendar_grid_average": "Mean of the 96 corrected calendar paths in run_nested_bias.py, with no selection."
+  },
+  "decision_rule": {
+    "comparison": "Each challenger against final_{h}d_seasonal_naive_production on the same dates.",
+    "primary_metric": {
+      "calendar": "daily WAPE",
+      "calendar_magnitude": "absolute error of the total",
+      "calendar_grid_average": "absolute error of the total"
+    },
+    "primary_horizon": "28 days. Longer horizons are descriptive because their windows overlap across cutoffs.",
+    "review_after": "Six non-overlapping 28-day windows from successive freezes.",
+    "promote_if": "Pooled loss is lower, at least four of the six windows improve, and leaving out the best window does not reverse the result.",
+    "until_then": "Production point forecasts stay unchanged. No rule or weight is tuned on these windows."
+  },
+  "known_limits": "The averaged correction was picked after its backtest was seen. The magnitude rule's backtest gain came mostly from 2024."
+}
