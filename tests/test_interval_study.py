@@ -1,7 +1,71 @@
 import numpy as np
 import pandas as pd
+import pytest
 
-from run_interval_study import adaptive_scale, bands, calibration_windows, historical_paths
+from run_interval_study import (adaptive_scale, bands, calibration_windows, evaluate, historical_paths,
+                                matches_snapshot, summarize)
+
+
+@pytest.fixture(params=[(28, 1), (4, 7)], ids=["daily", "weekly"])
+def saved_grid(request, tmp_path):
+    """Seven saved naive windows on synthetic sales, the last ending four days before the refresh."""
+    h, days = request.param
+    dates = pd.date_range("2022-01-01", "2024-12-15", name="transaction_date")
+    sales = pd.Series(100. + np.arange(len(dates)) % 11, index=dates, name="sales")
+    sales.to_csv(tmp_path / "daily_sales.csv")
+    lag, model, folder = ((364, "seasonal_naive_lag_364", "outputs_multifold_28d_validation") if days == 1 else
+                          (365, "daily_reagg_seasonal_naive_lag_365", "outputs_weekly_multifold_4w_daily_reagg_pool"))
+    rows = []
+    for cutoff in pd.date_range(end="2024-11-13", periods=7, freq="28D"):
+        ds = pd.date_range(cutoff + pd.Timedelta(days=1), periods=28)
+        frame = pd.DataFrame({"forecast": sales.loc[ds - pd.Timedelta(days=lag)].to_numpy(), "actual": sales.loc[ds].to_numpy()})
+        frame = frame.groupby(np.arange(28) // days).sum()
+        rows.append(frame.assign(cutoff=cutoff, ds=ds[days - 1::days], model_name=model))
+    (tmp_path / folder).mkdir()
+    path = tmp_path / folder / "multifold_grid_predictions.csv"
+    pd.concat(rows).to_csv(path, index=False)
+    return sales, h, days, path
+
+
+def test_earlier_end_keeps_only_finished_windows(saved_grid, tmp_path):
+    sales, h, days, _ = saved_grid
+    end = pd.Timestamp("2024-11-15")
+    full = pd.concat(evaluate(sales, h, days, tmp_path, snapshot=False))
+    cut = pd.concat(evaluate(sales.loc[:end], h, days, tmp_path, snapshot=False))
+    scored = cut[cut.actual.notna()]
+    finished = full[full.actual.notna() & (full.cutoff + pd.Timedelta(days=28) <= end)]
+    pd.testing.assert_frame_equal(scored, finished)
+    assert scored.ds.max() <= end and full.ds.max() > end
+    # The live path starts at the new end, or at its last complete Wednesday week.
+    live = cut[cut.actual.isna()]
+    assert live.cutoff.unique() == [end if days == 1 else pd.Timestamp("2024-11-13")]
+    first = live[live.method == "baseline"].iloc[0]
+    dates = pd.date_range(first.cutoff + pd.Timedelta(days=1), periods=days) - pd.Timedelta(days=364 if days == 1 else 365)
+    assert first.ds == first.cutoff + pd.Timedelta(days=days) and first.forecast == sales.loc[dates].sum()
+    assert summarize(scored.copy()).origins.eq(2).all()
+
+
+def test_saved_windows_are_still_checked_after_truncation(saved_grid, tmp_path):
+    sales, h, days, path = saved_grid
+    grid = pd.read_csv(path)
+    end = pd.Timestamp("2024-11-15")
+    grid.loc[grid.index[-1], "forecast"] += 1  # This window finishes after the earlier end.
+    grid.to_csv(path, index=False)
+    list(evaluate(sales.loc[:end], h, days, tmp_path, snapshot=False))
+    with pytest.raises(AssertionError):
+        list(evaluate(sales, h, days, tmp_path, snapshot=False))
+    grid.loc[0, "forecast"] += 1
+    grid.to_csv(path, index=False)
+    with pytest.raises(AssertionError):
+        list(evaluate(sales.loc[:end], h, days, tmp_path, snapshot=False))
+
+
+def test_saved_results_are_skipped_only_for_another_end(tmp_path, capsys):
+    sales = pd.Series(1., index=pd.date_range("2024-01-01", "2024-01-31", name="transaction_date"), name="sales")
+    sales.to_csv(tmp_path / "daily_sales.csv")
+    assert matches_snapshot(sales, tmp_path) and capsys.readouterr().out == ""
+    assert not matches_snapshot(sales.iloc[:-1], tmp_path)
+    assert "Skipping checks" in capsys.readouterr().out
 
 
 def test_adaptive_scale_uses_only_last_12_weeks_through_cutoff():

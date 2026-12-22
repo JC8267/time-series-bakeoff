@@ -6,7 +6,8 @@ import numpy as np
 import pandas as pd
 from sklearn.linear_model import Ridge
 
-from run_calendar_backtest import DAY, REFRESH, calendar_forecast, roll
+from run_calendar_backtest import DAY, calendar_forecast, roll
+from study_data import REFRESH, load_history, load_signals, study_parser, write_study_manifest
 
 OUT = Path("outputs_bias_backtest_20261217")
 
@@ -44,20 +45,23 @@ def corrections(x, y, horizon):
             model.fit(x.loc[train, columns], y.loc[train])
             row[name] = model.predict(x.loc[[cutoff], columns])[0]
         rows.append(row)
-    return pd.DataFrame(rows).set_index("cutoff")
+    columns = ["cutoff", "windows", "last_end", "calendar", "half_sales84", *groups]
+    return pd.DataFrame(rows, columns=columns).set_index("cutoff")
 
 
 def conditional_rules(short, mid, long, horizon):
-    """Apply each rule separately to half the trailing 84-day sales gap."""
+    """Apply standalone and combined rules to half the trailing 84-day sales gap."""
     half = .5 * long
+    magnitude = half if abs(long) >= .05 else 0.
+    weights = np.exp2(-np.arange(horizon) / 84)
     agrees = min(short, mid, long) > 0 or max(short, mid, long) < 0
     return dict(persistence=half if agrees else 0.,
-                magnitude=half if abs(long) >= .05 else 0.,
-                decay=half * np.exp2(-np.arange(horizon) / 84))
+                magnitude=magnitude, decay=half * weights,
+                magnitude_decay=magnitude * weights)
 
 
-def backtest(data, h):
-    grid = roll(data.sales, h, 1)
+def backtest(data, h, refresh_dir=REFRESH):
+    grid = roll(data.sales, h, 1, refresh_dir)
     grid = grid[grid.cutoff >= data.index[447]]
     totals = grid.groupby("cutoff")[["actual", "calendar"]].sum()
     target = totals.actual / totals.calendar - 1
@@ -75,7 +79,7 @@ def backtest(data, h):
         adjustments.update(conditional_rules(signals.sales_28, signals.sales_56, signals.sales_84, h))
         for model, adjustment in adjustments.items():
             prediction = points[cutoff] * (1 + adjustment)
-            if model == "decay":
+            if np.ndim(adjustment):
                 adjustment = np.average(adjustment, weights=points[cutoff])
             result = dict(horizon=h, cutoff=cutoff, end=cutoff + h * DAY, windows=row.windows,
                           last_end=row.last_end, model=model, adjustment=adjustment, forecast=prediction.sum())
@@ -85,6 +89,29 @@ def backtest(data, h):
                               required=target.at[cutoff])
             rows.append(result)
     return pd.DataFrame(rows)
+
+
+def extended(sales, h, refresh_dir=REFRESH):
+    """Score the fixed rules since 2018, without waiting for eight training windows."""
+    rows = []
+    for cutoff, grid in roll(sales, h, 1, refresh_dir).groupby("cutoff"):
+        history = sales.loc[:cutoff]
+        if len(history) < 448:  # The 84-day replay needs its own prior-year lags.
+            continue
+        reference = calendar_forecast(history.iloc[:-84], 84, 1).calendar
+        gaps = [history.tail(n).sum() / reference.tail(n).sum() - 1 for n in (28, 56, 84)]
+        rules = dict(calendar=0., half_sales84=.5 * gaps[-1], **conditional_rules(*gaps, h))
+        actual, calendar = grid.actual.sum(), grid.calendar.sum()
+        for model, adjustment in rules.items():
+            prediction = grid.calendar * (1 + adjustment)
+            if np.ndim(adjustment):
+                adjustment = np.average(adjustment, weights=grid.calendar)
+            rows.append(dict(horizon=h, cutoff=cutoff, end=grid.ds.max(), model=model, adjustment=adjustment,
+                             forecast=prediction.sum(), actual=actual, required=actual / calendar - 1,
+                             daily_abs=(prediction - grid.actual).abs().sum()))
+    result = pd.DataFrame(rows)
+    # Keep the forecasts and their prior-year feature windows outside the pandemic.
+    return result.assign(clean=(result.end < "2020-01-01") | (result.cutoff >= "2023-05-01"))
 
 
 def summarize(rows):
@@ -101,22 +128,34 @@ def summarize(rows):
     return summary
 
 
-if __name__ == "__main__":
-    data = pd.read_csv(REFRESH / "daily_sales.csv", index_col=0, parse_dates=True)
-    channels = pd.read_csv(REFRESH / "market_channel_sales.csv", parse_dates=["transaction_date"])
-    by_day = channels.groupby(["transaction_date", "sales_channel"]).sales.sum().unstack()
-    np.testing.assert_allclose(by_day.sum(axis=1), data.sales, rtol=0, atol=.01)
-    data = data.join(by_day[["Store", "Online"]])
-    assert data.index.equals(pd.date_range("2022-01-01", "2026-12-14")) and data.notna().all().all()
-    OUT.mkdir(exist_ok=True)
-    results = pd.concat([backtest(data, h) for h in (28, 91, 180, 365)], ignore_index=True)
+def main(argv=None):
+    args = study_parser(__doc__, OUT).parse_args(argv)
+    data, out = load_signals(args.refresh_dir, args.end), args.output_dir
+    sales = load_history(args.refresh_dir, args.history_csv, args.end)
+    out.mkdir(parents=True, exist_ok=True)
+    horizons = (28, 91, 180, 365)
+    results = pd.concat([backtest(data, h, args.refresh_dir) for h in horizons], ignore_index=True)
     assert results.forecast.gt(0).all()
     scored = results[results.actual.notna()]
-    scored.to_csv(OUT / "folds.csv", index=False)
+    scored.to_csv(out / "folds.csv", index=False)
     results[results.actual.isna()].drop(columns=["actual", "daily_abs", "required"]).to_csv(
-        OUT / "candidate_totals.csv", index=False)
-    summarize(scored).to_csv(OUT / "summary.csv")
-    summarize(scored[scored.cutoff.dt.year >= 2025]).to_csv(OUT / "origins_2025_2026.csv")
+        out / "candidate_totals.csv", index=False)
+    summarize(scored).to_csv(out / "summary.csv")
+    summarize(scored[scored.cutoff.dt.year >= 2025]).to_csv(out / "origins_2025_2026.csv")
     yearly = {year: summarize(group) for year, group in scored.groupby(scored.cutoff.dt.year)}
-    pd.concat(yearly, names=["issue_year"]).to_csv(OUT / "by_year.csv")
-    summarize(scored[scored.cutoff.dt.year == 2026]).to_csv(OUT / "origins_2026.csv")
+    pd.concat(yearly, names=["issue_year"]).to_csv(out / "by_year.csv")
+    summarize(scored[scored.cutoff.dt.year == 2026]).to_csv(out / "origins_2026.csv")
+
+    longer = pd.concat([extended(sales, h, args.refresh_dir) for h in horizons], ignore_index=True)
+    shared = scored.merge(longer, on=["horizon", "cutoff", "model"], validate="one_to_one")
+    assert len(shared) == scored.model.isin(longer.model).sum()
+    np.testing.assert_allclose(shared.forecast_x, shared.forecast_y, atol=.01, rtol=0)
+    longer.to_csv(out / "extended_folds.csv", index=False)
+    summarize(longer).to_csv(out / "extended.csv")
+    summarize(longer[longer.clean]).to_csv(out / "extended_clean.csv")
+    write_study_manifest(out, "run_bias_backtest.py", args, sales.index[-1], horizons, scored.model.unique(),
+                         extra_inputs=(args.refresh_dir / "market_channel_sales.csv",))
+
+
+if __name__ == "__main__":
+    main()

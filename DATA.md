@@ -4,10 +4,34 @@ Local-only files (all gitignored). Confirmed with the data owner 2026-06-10.
 
 ## December 15, 2026 refresh
 
-The local `outputs_refresh_20261215/` directory contains the BigQuery query
-(`hfo.sql`), grouped extract (`hfo.csv`), and `prepare.py`. The resulting
-`market_channel_sales.csv` retains market codes as strings. `daily_sales.csv`
-sums those rows over all three channels for 2022-01-01 through 2026-12-14.
+The queries and the preparation step are tracked. The data, and the original
+copies of these files, stay in the local `outputs_*` folders.
+
+- `sql/hfo_daily.sql` returns sales, units and orders by date, market and
+  channel. Its result is saved as `hfo.csv` in the refresh folder.
+- `sql/hfo_history.sql` returns daily sales for earlier years. Its result for
+  2018-01-01 through 2022-01-31 is `history.csv` in
+  `outputs_interval_study_20261215/`. January 2022 appears in both extracts so
+  the studies can check that they agree.
+- `prepare_hfo_refresh.py` checks `hfo.csv` for repeated keys, missing dates
+  and invalid values. It writes `market_channel_sales.csv`, which retains
+  market codes as strings, and `daily_sales.csv`, which sums those rows over
+  all three channels. It replaces both files if they already exist.
+
+Both queries take `start_date` and `end_date` as BigQuery DATE parameters. The
+table name is not in this public repository. The files contain the placeholder
+`{sales_table}`, filled in from `--table` or `HFO_SALES_TABLE`:
+
+```powershell
+$env:HFO_SALES_TABLE = "project.dataset.table"
+python prepare_hfo_refresh.py --print-query hfo_daily
+python prepare_hfo_refresh.py --refresh-dir outputs_refresh_YYYYMMDD --end YYYY-MM-DD --expected-rows N
+```
+
+The first command after the table name only prints the query. `--start`
+defaults to 2022-01-01, and `--expected-rows` is optional. The December
+refresh in `outputs_refresh_20261215/` covers 2022-01-01 through 2026-12-14.
+
 The source uses US HFO business dates, created net sales and created net
 quantity on SALE, ADJ and DESC lines. Orders count distinct sale transaction
 identifiers within each date, market and channel, including store receipts.

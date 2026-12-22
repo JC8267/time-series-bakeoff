@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from run_production_forecast import aggregate_interval_row, cumulative_terminal_errors
 
@@ -135,7 +136,38 @@ def test_aggregate_interval_rows_are_ordered_and_distinct_for_180_and_365(tmp_pa
     )
 
     for row in (row_180, row_365):
-        assert row["p025"] <= row["p10"] <= row["calibrated_median"] <= row["p90"] <= row["p975"]
+        assert row["p10"] <= row["calibrated_median"] <= row["p90"]
+        assert "p025" not in row and "p975" not in row
     assert row_180["horizon"] == 180
     assert row_365["horizon"] == 365
     assert row_180["calibrated_median"] != row_365["calibrated_median"]
+
+
+def test_centered_total_band_is_symmetric_and_ignores_error_sign(tmp_path) -> None:
+    errors = [10.0, -20.0, 30.0, -5.0]
+    row, flipped = [
+        aggregate_interval_row(
+            write_grid(tmp_path, signed, [100.0] * 4),
+            source_horizon=365,
+            horizon=180,
+            forecast=np.full(180, 50.0),
+            training_cutoff=pd.Timestamp("2023-01-01"),
+            interval_windows=8,
+            interval_mode="centered",
+            run_id="test-centered",
+        )
+        for signed in (errors, [-error for error in errors])
+    ]
+    expected = np.quantile([0.05, 0.10, 0.20, 0.30], 0.80)
+
+    np.testing.assert_allclose([row["p10"], row["p90"]], [9_000.0 * (1 - expected), 9_000.0 * (1 + expected)])
+    assert row["calibrated_median"] == row["forecast_sum"] == 9_000.0
+    assert (row["p10"], row["p90"]) == (flipped["p10"], flipped["p90"])
+    assert "below_nominal" not in row["warning"]
+
+
+def test_unknown_total_band_mode_is_rejected(tmp_path) -> None:
+    with pytest.raises(ValueError, match="centered, relative, additive"):
+        aggregate_interval_row(
+            write_grid(tmp_path, [1.0]), 180, 180, np.ones(180), pd.Timestamp("2023-01-01"), 8, "signed", "test-mode"
+        )

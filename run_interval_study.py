@@ -6,9 +6,34 @@ import numpy as np
 import pandas as pd
 
 from run_interval_coverage_backtest import QUANTILE_LEVELS
+from study_data import REFRESH, load_history, study_parser, write_study_manifest
 
-REFRESH = Path("outputs_refresh_20261215")
 OUT = Path("outputs_interval_study_20261215")
+
+
+def matches_snapshot(sales, refresh_dir=REFRESH):
+    """Saved study results only apply to sales that end with the refresh that made them."""
+    dates = pd.read_csv(Path(refresh_dir) / "daily_sales.csv", usecols=[0], parse_dates=[0]).iloc[:, 0]
+    if sales.index[-1] == dates.iloc[-1]:
+        return True
+    print(f"Skipping checks against saved results: sales end {sales.index[-1].date()}, "
+          f"the refresh ends {dates.iloc[-1].date()}.")
+    return False
+
+
+def saved_windows(sales, horizon, days, refresh_dir=REFRESH):
+    """Load the saved naive grid and all 28-day origins with paths complete by the last sales date."""
+    if days == 7:
+        label, model = f"{horizon}w", "daily_reagg_seasonal_naive_lag_365"
+        folder = f"outputs_weekly_multifold_{label}_daily_reagg_pool"
+    else:
+        label, model = f"{horizon}d", "seasonal_naive_lag_364"
+        folder = f"outputs_multifold_{label}_validation"
+    grid = pd.read_csv(Path(refresh_dir) / folder / "multifold_grid_predictions.csv", parse_dates=["cutoff", "ds"])
+    grid = grid[grid.model_name == model].sort_values(["cutoff", "ds"])
+    origins = pd.date_range(grid.cutoff.max(), sales.index[363], freq="-28D")[::-1]
+    latest = sales.index[-1] - pd.Timedelta(days=horizon * days)
+    return label, grid[grid.cutoff <= latest], origins[origins <= latest]
 
 
 def historical_paths(sales, origins, horizon, days):
@@ -61,31 +86,35 @@ def calibration_windows(ends, cutoff, frozen, post, clean):
                 clean=eligible & clean, full=eligible)
 
 
-def evaluate(sales, horizon, days):
+def evaluate(sales, horizon, days, refresh_dir=REFRESH, snapshot=True):
+    """Score every saved window that finishes by the last sales date, then the live path."""
     weekly = days == 7
-    label = f"{horizon}w" if weekly else f"{horizon}d"
-    folder = f"outputs_weekly_multifold_{label}_daily_reagg_pool" if weekly else f"outputs_multifold_{label}_validation"
-    grid = pd.read_csv(REFRESH / folder / "multifold_grid_predictions.csv", parse_dates=["cutoff", "ds"])
-    model = "daily_reagg_seasonal_naive_lag_365" if weekly else "seasonal_naive_lag_364"
-    grid = grid[grid.model_name == model].sort_values(["cutoff", "ds"])
+    label, grid, origins = saved_windows(sales, horizon, days, refresh_dir)
     original = pd.DatetimeIndex(grid.cutoff.unique())
-    origins = pd.date_range(end=original[-1], periods=len(sales) // 28 + 1, freq="28D")
     origins = origins[origins >= sales.index[364 if weekly else 363]]
     forecasts, actual, clean = historical_paths(sales, origins, horizon, days)
     frozen = origins.isin(original)
     for values, column in [(forecasts, "forecast"), (actual, "actual")]:
         np.testing.assert_allclose(values[frozen].ravel(), grid[column], atol=.01, rtol=0)
 
-    prefix = "weekly_" if weekly else ""
-    live = pd.read_csv(REFRESH / f"outputs_{prefix}production_forecast" / f"{prefix}production_forecast.csv",
-                       parse_dates=["training_cutoff", "ds"])
-    live = live[live.model_name.str.startswith(f"final_{label}_")].sort_values("ds")
-    assert len(live) == horizon
-    ends = origins + pd.Timedelta(days=horizon * days)
+    # Weekly paths start after the last complete week.
+    today = sales.index[-1] - pd.Timedelta(days=(sales.index[-1] - origins[-1]).days % days)
+    lag = 365 if weekly else 364
+    live = sales.loc[:today].to_numpy()[-lag:][np.arange(horizon * days) % lag].reshape(horizon, days).sum(axis=1)
+    if snapshot:
+        prefix = "weekly_" if weekly else ""
+        saved = pd.read_csv(Path(refresh_dir) / f"outputs_{prefix}production_forecast" / f"{prefix}production_forecast.csv",
+                            parse_dates=["training_cutoff", "ds"])
+        saved = saved[saved.model_name.str.startswith(f"final_{label}_")].sort_values("ds")
+        assert len(saved) == horizon and saved.training_cutoff.eq(today).all()
+        np.testing.assert_allclose(live, saved.forecast, atol=.01, rtol=0)
+        live = saved.forecast.to_numpy()
+    length = pd.Timedelta(days=horizon * days)
+    ends = origins + length
     post = origins >= pd.Timestamp("2022-01-01") + pd.Timedelta(days=364 if weekly else 363)
-    for cutoff in [*original, live.training_cutoff.iloc[0]]:
-        current = cutoff > original[-1]
-        point = live.forecast.to_numpy() if current else forecasts[origins.get_loc(cutoff)]
+    for cutoff in [*original, today]:
+        current = cutoff not in original
+        point = live if current else forecasts[origins.get_loc(cutoff)]
         histories = calibration_windows(ends, cutoff, frozen, post, clean)
         if not histories:
             continue
@@ -108,13 +137,12 @@ def evaluate(sales, horizon, days):
                 else:
                     bounds = bands(p, f, a, 28 // days, scale)
                 result = pd.DataFrame(bounds.T, columns=["p025", "p10", "p90", "p975"])
-                if current:
-                    result["ds"] = live.ds.to_numpy()[-len(p):]
-                else:
+                if not current:
                     y = actual[origins.get_loc(cutoff)]
                     result["actual"] = y.sum() if total else y
                 yield result.assign(horizon=label, target="total" if total else "step", method=name,
-                                    cutoff=cutoff, windows=len(f), forecast=p, scale=scale)
+                                    cutoff=cutoff, windows=len(f), forecast=p, scale=scale,
+                                    ds=pd.date_range(end=cutoff + length, periods=len(p), freq=f"{days}D"))
 
 
 def summarize(rows):
@@ -133,16 +161,22 @@ def summarize(rows):
     return summary
 
 
-if __name__ == "__main__":
-    old, new = [pd.read_csv(path, index_col="transaction_date", parse_dates=True).sales
-                for path in (OUT / "history.csv", REFRESH / "daily_sales.csv")]
-    np.testing.assert_allclose(old.loc["2022"], new.loc["2022-01"], atol=.01, rtol=0)
-    sales = pd.concat([old.loc[:"2021"], new])
-    assert sales.index.equals(pd.date_range("2018-01-01", "2026-12-14")) and (sales > 0).all()
+def main(argv=None):
+    args = study_parser(__doc__, OUT).parse_args(argv)
+    sales, out = load_history(args.refresh_dir, args.history_csv, args.end), args.output_dir
+    out.mkdir(parents=True, exist_ok=True)
+    snapshot = matches_snapshot(sales, args.refresh_dir)
     runs = [frame for days, horizons in [(1, [28, 91, 180, 365]), (7, [4, 12, 26, 52])]
-            for h in horizons for frame in evaluate(sales, h, days)]
+            for h in horizons for frame in evaluate(sales, h, days, args.refresh_dir, snapshot)]
     results = pd.concat(runs, ignore_index=True)
-    results[results.ds.notna()].drop(columns="actual").to_csv(OUT / "candidate_intervals.csv", index=False)
+    results[results.actual.isna()].drop(columns="actual").to_csv(out / "candidate_intervals.csv", index=False)
     scored = results[results.actual.notna()].copy()
-    summarize(scored).to_csv(OUT / "summary.csv")
-    summarize(scored[scored.cutoff.dt.year == 2026].copy()).to_csv(OUT / "origins_2026.csv")
+    summarize(scored).to_csv(out / "summary.csv")
+    scored.to_csv(out / "rows.csv", index=False)
+    summarize(scored[scored.cutoff.dt.year == 2026].copy()).to_csv(out / "origins_2026.csv")
+    write_study_manifest(out, "run_interval_study.py", args, sales.index[-1],
+                         scored.horizon.unique(), scored.method.unique())
+
+
+if __name__ == "__main__":
+    main()

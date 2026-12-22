@@ -7,7 +7,8 @@ import numpy as np
 import pandas as pd
 
 from run_bakeoff import gregorian_easter, labor_day, memorial_day, thanksgiving_date
-from run_interval_study import OUT as HISTORY, REFRESH
+from run_interval_study import saved_windows
+from study_data import REFRESH, load_history, study_parser, write_study_manifest
 
 OUT = Path("outputs_calendar_backtest_20261217")
 DAY = pd.Timedelta(days=1)
@@ -57,18 +58,11 @@ def calendar_forecast(history, horizon, days):
                         index=dates[days - 1::days], columns=MODELS)
 
 
-def roll(sales, h, days):
-    label = f"{h}w" if days == 7 else f"{h}d"
-    if days == 7:
-        folder = f"outputs_weekly_multifold_{label}_daily_reagg_pool"
-        model = "daily_reagg_seasonal_naive_lag_365"
-    else:
-        folder = f"outputs_multifold_{label}_validation"
-        model = "seasonal_naive_lag_364"
-    grid = pd.read_csv(REFRESH / folder / "multifold_grid_predictions.csv", parse_dates=["cutoff", "ds"])
-    grid = grid[grid.model_name == model].set_index(["cutoff", "ds"]).sort_index()
-    frozen = grid.index.get_level_values("cutoff").unique()
-    origins = pd.date_range(end=frozen.max(), periods=len(sales) // 28 + 1, freq="28D")
+def roll(sales, h, days, refresh_dir=REFRESH):
+    """Forecast every window that finishes by the last sales date and check the saved ones."""
+    label, grid, origins = saved_windows(sales, h, days, refresh_dir)
+    grid = grid.set_index(["cutoff", "ds"])
+    frozen = grid.index.unique("cutoff")
     actual = sales.rolling(days).sum()
     rows = []
     for cutoff in origins[origins >= sales.index[364]]:
@@ -90,12 +84,14 @@ def scores(frame):
                              bias=error.sum() / frame.actual.sum(), observations=len(frame)))
 
 
-def run(sales):
-    OUT.mkdir(exist_ok=True)
+def main(argv=None):
+    args = study_parser(__doc__, OUT).parse_args(argv)
+    sales, out = load_history(args.refresh_dir, args.history_csv, args.end), args.output_dir
+    out.mkdir(parents=True, exist_ok=True)
     folds, unique = [], []
     for days, horizons in [(1, [28, 91, 180, 365]), (7, [4, 12, 26, 52])]:
         for h in horizons:
-            grid = roll(sales, h, days)
+            grid = roll(sales, h, days, args.refresh_dir)
             for cutoff, group in grid.groupby("cutoff"):
                 folds.append(scores(group).assign(horizon=group.horizon.iloc[0], cutoff=cutoff,
                                                   frozen=group.frozen.iloc[0], end=group.ds.max()))
@@ -109,7 +105,7 @@ def run(sales):
                 unique.append(pred.assign(actual=actual.loc[pred.index], days=days))
 
     points = pd.concat(unique).rename_axis("ds").reset_index()
-    points.to_csv(OUT / "predictions.csv", index=False)
+    points.to_csv(out / "predictions.csv", index=False)
     # Exclude 2020-22 and a January buffer for the fixed-date reference neighbors.
     clean = (points.ds < "2020-01-01") | (points.ds >= "2023-02-01")
     periods = {"all": points.ds.notna(), "clean": clean, "exposed_buffer": ~clean,
@@ -117,19 +113,15 @@ def run(sales):
     periods.update({str(y): points.ds.dt.year == y for y in points.ds.dt.year.unique()})
     summary = [scores(group).assign(days=days, period=period) for period, mask in periods.items()
                for days, group in points[mask].groupby("days")]
-    pd.concat(summary).to_csv(OUT / "summary.csv", index_label="model")
+    pd.concat(summary).to_csv(out / "summary.csv", index_label="model")
     folds = pd.concat(folds).rename_axis("model").reset_index()
-    folds.to_csv(OUT / "folds.csv", index=False)
+    folds.to_csv(out / "folds.csv", index=False)
     clean_folds = (folds.end < "2020-01-01") | (folds.cutoff >= "2023-01-31")
     for name, subset in [("all", folds), ("frozen", folds[folds.frozen]), ("clean", folds[clean_folds])]:
         subset.groupby(["horizon", "model"]).agg(origins=("cutoff", "size"), wape=("wape", "mean"),
-                                                bias=("bias", "mean")).to_csv(OUT / f"{name}_horizons.csv")
+                                                bias=("bias", "mean")).to_csv(out / f"{name}_horizons.csv")
+    write_study_manifest(out, "run_calendar_backtest.py", args, sales.index[-1], folds.horizon.unique(), MODELS)
 
 
 if __name__ == "__main__":
-    old, new = [pd.read_csv(path, index_col="transaction_date", parse_dates=True).sales
-                for path in (HISTORY / "history.csv", REFRESH / "daily_sales.csv")]
-    np.testing.assert_allclose(old.loc["2022"], new.loc["2022-01"], atol=.01, rtol=0)
-    sales = pd.concat([old.loc[:"2021"], new])
-    assert sales.index.equals(pd.date_range("2018-01-01", "2026-12-14")) and (sales > 0).all()
-    run(sales)
+    main()

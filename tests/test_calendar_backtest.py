@@ -1,7 +1,33 @@
 import numpy as np
 import pandas as pd
+import pytest
 
-from run_calendar_backtest import calendar_forecast
+from run_calendar_backtest import calendar_forecast, roll
+
+
+def test_roll_drops_unfinished_windows_and_checks_the_rest(tmp_path):
+    dates = pd.date_range("2022-01-01", "2024-12-15")
+    sales = pd.Series(100. + np.arange(len(dates)) % 11, index=dates)
+    windows = []
+    for cutoff in pd.date_range(end="2024-11-13", periods=3, freq="28D"):
+        ds = pd.date_range(cutoff + pd.Timedelta(days=1), periods=28)
+        windows.append(pd.DataFrame({"cutoff": cutoff, "ds": ds, "model_name": "seasonal_naive_lag_364",
+                                     "forecast": sales.loc[ds - pd.Timedelta(days=364)].to_numpy(),
+                                     "actual": sales.loc[ds].to_numpy()}))
+    grid = pd.concat(windows, ignore_index=True)
+    path = tmp_path / "outputs_multifold_28d_validation" / "multifold_grid_predictions.csv"
+    path.parent.mkdir()
+    grid.to_csv(path, index=False)
+    full = roll(sales, 28, 1, tmp_path)
+    assert full.cutoff.min() < pd.Timestamp("2023-02-01") and full[full.frozen].cutoff.nunique() == 3
+    end = pd.Timestamp("2024-11-15")
+    cut = roll(sales.loc[:end], 28, 1, tmp_path)
+    pd.testing.assert_frame_equal(cut, full[full.cutoff + pd.Timedelta(days=28) <= end])
+    assert cut[cut.frozen].cutoff.nunique() == 2
+    grid.loc[0, "actual"] += 1
+    grid.to_csv(path, index=False)
+    with pytest.raises(AssertionError):
+        roll(sales.loc[:end], 28, 1, tmp_path)
 
 
 def test_labor_day_moves_once_and_preserves_two_weeks():

@@ -6,7 +6,8 @@ import numpy as np
 import pandas as pd
 
 from run_calendar_backtest import DAY, calendar_forecast, roll
-from run_interval_study import OUT as HISTORY, REFRESH, bands, error_scale, summarize
+from run_interval_study import OUT as INTERVAL_STUDY, bands, error_scale, matches_snapshot, summarize
+from study_data import load_history, study_parser, write_study_manifest
 
 OUT = Path("outputs_calendar_intervals_20261217")
 
@@ -44,9 +45,15 @@ def intervals(sales, grid, horizon):
                                     method=method, windows=len(prior), scale=scale, forecast=p)
 
 
-def run(sales):
-    OUT.mkdir(exist_ok=True)
-    grids = {h: roll(sales, h, 1) for h in (28, 91, 180, 365)}
+def main(argv=None):
+    parser = study_parser(__doc__, OUT)
+    parser.add_argument("--interval-study-dir", type=Path, default=INTERVAL_STUDY,
+                        help="Folder with the interval study summary.csv to reproduce.")
+    args = parser.parse_args(argv)
+    sales, out = load_history(args.refresh_dir, args.history_csv, args.end), args.output_dir
+    out.mkdir(parents=True, exist_ok=True)
+    snapshot = matches_snapshot(sales, args.refresh_dir)
+    grids = {h: roll(sales, h, 1, args.refresh_dir) for h in (28, 91, 180, 365)}
     for study in ("matched", "extended"):
         rows = pd.concat([frame for h, grid in grids.items()
                           for frame in intervals(sales, grid[grid.frozen] if study == "matched" else grid, h)],
@@ -56,19 +63,17 @@ def run(sales):
         scored = rows[rows.actual.notna()].copy()
         summary = summarize(scored)
         if study == "matched":
-            original = summary.loc[pd.IndexSlice[:, :, "adaptive"], :]
-            saved = pd.read_csv(HISTORY / "summary.csv", index_col=[0, 1, 2])
-            np.testing.assert_allclose(original, saved.loc[original.index], atol=1e-10, rtol=0)
-            summarize(scored[scored.cutoff.dt.year == 2026].copy()).to_csv(OUT / "origins_2026.csv")
-            rows[rows.actual.isna()].drop(columns="actual").to_csv(OUT / "candidate_intervals.csv", index=False)
-        summary.to_csv(OUT / f"{study}.csv")
-        scored.to_csv(OUT / f"{study}_rows.csv", index=False)
+            if snapshot:
+                original = summary.loc[pd.IndexSlice[:, :, "adaptive"], :]
+                saved = pd.read_csv(args.interval_study_dir / "summary.csv", index_col=[0, 1, 2])
+                np.testing.assert_allclose(original, saved.loc[original.index], atol=1e-10, rtol=0)
+            summarize(scored[scored.cutoff.dt.year == 2026].copy()).to_csv(out / "origins_2026.csv")
+            rows[rows.actual.isna()].drop(columns="actual").to_csv(out / "candidate_intervals.csv", index=False)
+        summary.to_csv(out / f"{study}.csv")
+        scored.to_csv(out / f"{study}_rows.csv", index=False)
+    write_study_manifest(out, "run_calendar_intervals.py", args, sales.index[-1],
+                         scored.horizon.unique(), scored.method.unique())
 
 
 if __name__ == "__main__":
-    old, new = [pd.read_csv(path, index_col="transaction_date", parse_dates=True).sales
-                for path in (HISTORY / "history.csv", REFRESH / "daily_sales.csv")]
-    np.testing.assert_allclose(old.loc["2022"], new.loc["2022-01"], atol=.01, rtol=0)
-    sales = pd.concat([old.loc[:"2021"], new])
-    assert sales.index.equals(pd.date_range("2018-01-01", "2026-12-14")) and (sales > 0).all()
-    run(sales)
+    main()

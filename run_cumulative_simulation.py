@@ -7,7 +7,8 @@ import pandas as pd
 
 from run_calendar_backtest import DAY, calendar_forecast, roll
 from run_calendar_intervals import OUT as CALENDAR
-from run_interval_study import OUT as HISTORY, REFRESH, error_scale, summarize
+from run_interval_study import error_scale, matches_snapshot, summarize
+from study_data import load_history, study_parser, write_study_manifest
 
 OUT = Path("outputs_cumulative_simulation_20261217")
 DRAWS = 10_000
@@ -77,9 +78,15 @@ def backtest(sales, grid, h):
                        p025=bounds[0], p10=bounds[1], p90=bounds[2], p975=bounds[3])
 
 
-def run(sales):
-    OUT.mkdir(exist_ok=True)
-    grids = {h: roll(sales, h, 1) for h in (28, 91, 180, 365)}
+def main(argv=None):
+    parser = study_parser(__doc__, OUT)
+    parser.add_argument("--calendar-intervals-dir", type=Path, default=CALENDAR,
+                        help="Folder with the calendar interval summaries to reproduce.")
+    args = parser.parse_args(argv)
+    sales, out = load_history(args.refresh_dir, args.history_csv, args.end), args.output_dir
+    out.mkdir(parents=True, exist_ok=True)
+    snapshot = matches_snapshot(sales, args.refresh_dir)
+    grids = {h: roll(sales, h, 1, args.refresh_dir) for h in (28, 91, 180, 365)}
     for study in ("matched", "extended"):
         rows = pd.DataFrame(row for h, grid in grids.items()
                             for row in backtest(sales, grid[grid.frozen] if study == "matched" else grid, h))
@@ -88,24 +95,22 @@ def run(sales):
         assert np.isfinite(bounds).all() and (np.diff(bounds, axis=1) >= 0).all()
         scored = rows[rows.actual.notna()].copy()
         summary = summarize(scored.copy())
-        saved = pd.read_csv(CALENDAR / f"{study}.csv", index_col=[0, 1, 2])
-        ref = saved.loc[pd.IndexSlice["total", :, "calendar_adaptive"], :]
-        np.testing.assert_allclose(summary.loc[ref.index], ref, rtol=0, atol=1e-10)
-        summary.to_csv(OUT / f"{study}.csv")
-        scored.to_csv(OUT / f"{study}_rows.csv", index=False)
+        if snapshot:
+            saved = pd.read_csv(args.calendar_intervals_dir / f"{study}.csv", index_col=[0, 1, 2])
+            ref = saved.loc[pd.IndexSlice["total", :, "calendar_adaptive"], :]
+            np.testing.assert_allclose(summary.loc[ref.index], ref, rtol=0, atol=1e-10)
+        summary.to_csv(out / f"{study}.csv")
+        scored.to_csv(out / f"{study}_rows.csv", index=False)
         if study == "matched":
-            rows[rows.actual.isna()].drop(columns="actual").to_csv(OUT / "candidate_totals.csv", index=False)
-            summarize(scored[scored.cutoff.dt.year == 2026].copy()).to_csv(OUT / "origins_2026.csv")
+            rows[rows.actual.isna()].drop(columns="actual").to_csv(out / "candidate_totals.csv", index=False)
+            summarize(scored[scored.cutoff.dt.year == 2026].copy()).to_csv(out / "origins_2026.csv")
         else:
             # Keep lag sources and fixed-holiday neighbors outside the pandemic as well.
             clean = (scored.ds < "2020-01-01") | (scored.first_origin >= "2023-01-31")
-            summarize(scored[clean].copy()).to_csv(OUT / "clean.csv")
+            summarize(scored[clean].copy()).to_csv(out / "clean.csv")
+    write_study_manifest(out, "run_cumulative_simulation.py", args, sales.index[-1],
+                         scored.horizon.unique(), scored.method.unique())
 
 
 if __name__ == "__main__":
-    old, new = [pd.read_csv(path, index_col="transaction_date", parse_dates=True).sales
-                for path in (HISTORY / "history.csv", REFRESH / "daily_sales.csv")]
-    np.testing.assert_allclose(old.loc["2022"], new.loc["2022-01"], atol=.01, rtol=0)
-    sales = pd.concat([old.loc[:"2021"], new])
-    assert sales.index.equals(pd.date_range("2018-01-01", "2026-12-14")) and (sales > 0).all()
-    run(sales)
+    main()

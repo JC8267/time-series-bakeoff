@@ -17,6 +17,7 @@ by_offer/raw_data.csv
 units_forecast/units_raw.csv
 sls_units.csv
 amzn/item_level.csv
+dc_*.csv
 
 # Generated run outputs and work dirs (contain absolute sales figures)
 outputs*/

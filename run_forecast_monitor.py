@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 from datetime import datetime, timezone
@@ -108,7 +109,9 @@ def add_evaluation_windows(forecast: pd.DataFrame, default_grain: str) -> pd.Dat
     out = monitor_dimensions(forecast, default_grain)
     limits = horizon_limits(out, default_grain)
     out["evaluation_window"] = [
-        elapsed_bucket(
+        f"total {int(row.monitor_horizon)}{'w' if row.monitor_grain == 'weekly' else 'd'}"
+        if getattr(row, "target", "step") == "total"
+        else elapsed_bucket(
             row.ds,
             getattr(row, "training_cutoff", None),
             row.monitor_grain,
@@ -140,22 +143,76 @@ def resolve_forecast_csv(forecast_csv: Path) -> Path:
     return forecast_csv
 
 
-def realized_forecasts(forecast_csv: Path, sales_csv: Path, weekly_freq: str = DEFAULT_WEEKLY_FREQ) -> tuple[pd.DataFrame, dict[str, Any], str]:
+def verify_registration(registration: Path, forecast_csv: Path) -> tuple[dict[str, Any], str]:
+    """Stop unless the forecast file is byte-identical to the registered one."""
+    data = json.loads(registration.read_text(encoding="utf-8"))
+    registered = data.get("forecast_file") or {}
+    if not registered.get("sha256"):
+        raise ValueError(f"Registration {registration} has no forecast_file.sha256.")
+    sha256 = hashlib.sha256(forecast_csv.read_bytes()).hexdigest()
+    if sha256 != registered["sha256"].lower():
+        raise ValueError(
+            f"{forecast_csv} does not match registration {registration} (registered file {registered.get('name')}): "
+            f"expected sha256 {registered['sha256']}, got {sha256}. Nothing was scored."
+        )
+    return data, sha256
+
+
+def add_total_actuals(totals: pd.DataFrame, actuals: pd.DataFrame, freq: str) -> pd.DataFrame:
+    """Attach each horizon total's actual, or its first missing date while any period is outstanding."""
+    # load_sales interpolates missing days; a filled period is not an actual.
+    observed = actuals[actuals["data_gap_filled_flag"].eq(0)].set_index("ds")["y"]
+    sums, first_missing = [], []
+    for row in totals.itertuples(index=False):
+        periods = pd.date_range(row.training_cutoff, row.ds, freq=freq)
+        periods = periods[periods > row.training_cutoff]
+        if len(periods) != int(row.horizon):
+            raise ValueError(
+                f"Total row for {row.model_name} spans {len(periods)} periods "
+                f"({row.training_cutoff.date()} to {row.ds.date()}, {freq}), not its horizon of {row.horizon}."
+            )
+        missing = periods.difference(observed.index)
+        sums.append(np.nan if len(missing) else float(observed.loc[periods].sum()))
+        first_missing.append(missing.min() if len(missing) else pd.NaT)
+    return totals.assign(actual=np.array(sums, dtype=float), first_missing=pd.to_datetime(first_missing))
+
+
+def realized_forecasts(
+    forecast_csv: Path, sales_csv: Path, weekly_freq: str = DEFAULT_WEEKLY_FREQ
+) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any], str]:
+    """Return realized step rows, all horizon totals (blank actual while pending), the manifest and the grain."""
     forecast = pd.read_csv(forecast_csv)
     forecast["ds"] = pd.to_datetime(forecast["ds"])
     if "training_cutoff" in forecast:
         forecast["training_cutoff"] = pd.to_datetime(forecast["training_cutoff"])
     if "forecast_origin" in forecast:
         forecast["forecast_origin"] = pd.to_datetime(forecast["forecast_origin"])
-    grain = infer_grain(forecast)
-    actuals = load_sales(sales_csv, grain=grain, weekly_freq=weekly_freq)[["ds", "y"]].rename(columns={"y": "actual"})
-    realized = forecast.merge(actuals, on="ds", how="inner")
+    target = forecast["target"].astype(str) if "target" in forecast else pd.Series("step", index=forecast.index)
+    unknown = sorted(set(target) - {"step", "total"})
+    if unknown:
+        raise ValueError(f"Forecast contains unsupported targets: {unknown}")
+    steps, totals = forecast[target.eq("step")], forecast[target.eq("total")]
+    grain = infer_grain(steps if len(steps) else totals)
+    if len(totals) and infer_grain(totals) != grain:
+        raise ValueError("Step and total forecast rows must share one grain.")
+    sales = load_sales(sales_csv, grain=grain, weekly_freq=weekly_freq)
+    actuals = sales[["ds", "y"]].rename(columns={"y": "actual"})
+    realized = steps.merge(actuals, on="ds", how="inner")
     realized = realized[realized["ds"].le(actuals["ds"].max())].copy()
+    totals = add_total_actuals(totals, sales, weekly_freq if grain == "weekly" else "D")
+    if realized.empty and totals["actual"].isna().all():
+        first_needed = pd.concat([steps["ds"], totals["first_missing"]]).min()
+        raise ValueError(
+            "No forecast rows are realized in the provided sales file. "
+            f"Actuals end {actuals['ds'].max():%Y-%m-%d}; the first date needed is {first_needed:%Y-%m-%d}."
+        )
     manifest = load_manifest(forecast_csv)
-    return realized, manifest, grain
+    return realized, totals, manifest, grain
 
 
-def model_summary_rows(realized: pd.DataFrame, source_run_id: str, forecast_csv: Path, grain: str) -> list[dict[str, Any]]:
+def model_summary_rows(
+    realized: pd.DataFrame, source_run_id: str, forecast_csv: Path, grain: str, row_type: str = "model"
+) -> list[dict[str, Any]]:
     rows = []
     realized = add_evaluation_windows(realized, grain)
     dimensions = ["model_name", "monitor_horizon", "monitor_grain", "evaluation_window"]
@@ -165,7 +222,7 @@ def model_summary_rows(realized: pd.DataFrame, source_run_id: str, forecast_csv:
             {
                 "source_run_id": source_run_id,
                 "source_forecast_csv": str(forecast_csv),
-                "row_type": "model",
+                "row_type": row_type,
                 "model_name": model_name,
                 "comparison_model": "",
                 "horizon": "" if pd.isna(horizon) else int(horizon),
@@ -197,11 +254,13 @@ def final_model_for_challenger(
         return None
     unit = "w" if grain == "weekly" else "d"
     prefix = f"final_{horizon}{unit}_"
-    matches = [name for name in model_names if name.startswith(prefix)]
+    matches = sorted(name for name in model_names if name.startswith(prefix))
     return matches[0] if matches else None
 
 
-def challenger_rows(realized: pd.DataFrame, source_run_id: str, forecast_csv: Path, grain: str) -> list[dict[str, Any]]:
+def challenger_rows(
+    realized: pd.DataFrame, source_run_id: str, forecast_csv: Path, grain: str, row_type: str = "adjudication"
+) -> list[dict[str, Any]]:
     rows = []
     realized = add_evaluation_windows(realized, grain)
     model_names = set(realized["model_name"].astype(str))
@@ -217,7 +276,9 @@ def challenger_rows(realized: pd.DataFrame, source_run_id: str, forecast_csv: Pa
             continue
         pair = realized[realized["model_name"].isin([final_model, challenger])].copy()
         for window, group in pair.groupby("evaluation_window"):
-            wide = group.pivot_table(index=["ds", "actual"], columns="model_name", values="forecast").dropna().reset_index()
+            wide = group.pivot_table(index=["ds", "actual"], columns="model_name", values="forecast")
+            # A window can hold only one of the two models; that is no comparison, not an error.
+            wide = wide.reindex(columns=[final_model, challenger]).dropna().reset_index()
             if wide.empty:
                 continue
             final_group = pd.DataFrame({"actual": wide["actual"], "forecast": wide[final_model]})
@@ -231,7 +292,7 @@ def challenger_rows(realized: pd.DataFrame, source_run_id: str, forecast_csv: Pa
                 {
                     "source_run_id": source_run_id,
                     "source_forecast_csv": str(forecast_csv),
-                    "row_type": "adjudication",
+                    "row_type": row_type,
                     "model_name": challenger,
                     "comparison_model": final_model,
                     "horizon": horizon if horizon is not None else "",
@@ -271,7 +332,8 @@ def monitor_row_key(record: dict[str, Any]) -> tuple[str, ...]:
 
 def append_monitor_rows(log_csv: Path, rows: list[dict[str, Any]]) -> int:
     log_csv.parent.mkdir(parents=True, exist_ok=True)
-    existing = pd.read_csv(log_csv) if log_csv.exists() else pd.DataFrame(columns=LOG_COLUMNS)
+    # Text round-trips exactly; parsing floats would alter logged rows on every rewrite.
+    existing = pd.read_csv(log_csv, dtype=str) if log_csv.exists() else pd.DataFrame(columns=LOG_COLUMNS)
     existing = existing.reindex(columns=LOG_COLUMNS)
     existing_keys = {monitor_row_key(record) for record in existing.to_dict("records")}
     now = datetime.now(timezone.utc).isoformat()
@@ -395,20 +457,28 @@ def main() -> None:
     parser.add_argument("--sales-csv", required=True)
     parser.add_argument("--log-csv", default="outputs_forecast_monitor/monitoring_log.csv")
     parser.add_argument("--weekly-freq", default=DEFAULT_WEEKLY_FREQ)
+    parser.add_argument("--registration", help="Registration JSON whose forecast_file.sha256 the forecast CSV must match.")
     args = parser.parse_args()
 
     set_seeds()
     requested_forecast_csv = Path(args.forecast_csv)
     forecast_csv = resolve_forecast_csv(requested_forecast_csv)
     log_csv = Path(args.log_csv)
-    realized, manifest, grain = realized_forecasts(forecast_csv, Path(args.sales_csv), args.weekly_freq)
-    row_run_ids = realized["run_id"].dropna().astype(str).unique().tolist() if "run_id" in realized else []
-    source_run_id = str(manifest.get("run_id") or (row_run_ids[0] if len(row_run_ids) == 1 else forecast_csv.parent.name))
-    if realized.empty:
-        raise ValueError("No forecast rows are realized in the provided sales file.")
+    registration, forecast_sha256 = verify_registration(Path(args.registration), forecast_csv) if args.registration else ({}, None)
+    realized, totals, manifest, grain = realized_forecasts(forecast_csv, Path(args.sales_csv), args.weekly_freq)
+    matured, pending = totals[totals["actual"].notna()], totals[totals["actual"].isna()]
+    scored = realized if len(realized) else matured
+    row_run_ids = scored["run_id"].dropna().astype(str).unique().tolist() if "run_id" in scored else []
+    source_run_id = str(
+        registration.get("run_id")
+        or manifest.get("run_id")
+        or (row_run_ids[0] if len(row_run_ids) == 1 else forecast_csv.parent.name)
+    )
 
     rows = model_summary_rows(realized, source_run_id, forecast_csv, grain)
     rows.extend(challenger_rows(realized, source_run_id, forecast_csv, grain))
+    rows.extend(model_summary_rows(matured, source_run_id, forecast_csv, grain, "total_model"))
+    rows.extend(challenger_rows(matured, source_run_id, forecast_csv, grain, "total_adjudication"))
     appended = append_monitor_rows(log_csv, rows)
     alarm_state = write_alarm_state(realized, log_csv.parent, manifest)
 
@@ -428,10 +498,31 @@ def main() -> None:
         "alarm_constants": alarm_state["constants"],
         "outputs": [str(log_csv), str(log_csv.parent / "alarm_state.json")],
     }
+    if args.registration:
+        run_manifest["registration"] = {"path": args.registration, "forecast_sha256": forecast_sha256}
+    if len(totals):
+        run_manifest["matured_totals"] = len(matured)
+        run_manifest["pending_totals"] = [
+            {
+                "model_name": row.model_name,
+                "horizon": int(row.horizon),
+                "maturity_date": str(row.ds.date()),
+                "first_missing_date": str(row.first_missing.date()),
+            }
+            for row in pending.itertuples(index=False)
+        ]
     (log_csv.parent / "manifest.json").write_text(json.dumps(run_manifest, indent=2), encoding="utf-8")
     append_experiment(log_csv.parent, "run_forecast_monitor.py", run_manifest)
 
     print(f"Realized rows: {len(realized)}")
+    if len(totals):
+        print(f"Matured totals: {len(matured)}")
+        print(f"Pending totals: {len(pending)}")
+        for (horizon, maturity, missing), group in pending.groupby(["horizon", "ds", "first_missing"]):
+            print(
+                f"  {horizon}{'w' if grain == 'weekly' else 'd'} ({len(group)} models) matures {maturity:%Y-%m-%d}; "
+                f"first missing actual {missing:%Y-%m-%d}"
+            )
     print(f"Rows appended: {appended}")
     if forecast_csv != requested_forecast_csv:
         print(f"Challenger diagnostics: {forecast_csv}")

@@ -38,7 +38,9 @@ MAX_HORIZON = 365
 QUANTILE_COLS = ["p025", "p10", "p50", "p90", "p975"]
 QUANTILE_LEVELS = [0.025, 0.10, 0.90, 0.975]
 AGGREGATE_HORIZONS = (180, 365)
-AGGREGATE_QUANTILE_LEVELS = [0.025, 0.10, 0.50, 0.90, 0.975]
+# Eight past windows cannot support a 95% range for one total, so totals carry an 80% band only.
+AGGREGATE_QUANTILE_LEVELS = [0.10, 0.50, 0.90]
+AGGREGATE_MODES = ("centered", "relative", "additive")
 
 
 def seasonal_segment(ds: pd.Series) -> pd.Series:
@@ -184,24 +186,31 @@ def aggregate_interval_row(
     interval_mode: str,
     run_id: str,
 ) -> dict:
-    """Calibrate a terminal aggregate interval from historical cumulative paths."""
+    """Calibrate an 80% band for the total from complete historical paths.
+
+    centered puts the 80th percentile of absolute relative errors on both sides
+    of the forecast. The signed modes place the band where recent errors fell,
+    which missed most backtested totals because the sign of the error changes.
+    """
     paths = cumulative_terminal_errors(grid_path, horizon, interval_windows, training_cutoff)
     forecast_sum = float(np.sum(forecast))
     additive = np.quantile(paths["cumulative_error"].to_numpy(), AGGREGATE_QUANTILE_LEVELS)
     relative = np.quantile(paths["relative_error"].dropna().to_numpy(), AGGREGATE_QUANTILE_LEVELS)
-    if interval_mode == "additive":
+    centered = float(np.quantile(paths["relative_error"].dropna().abs().to_numpy(), 0.80))
+    if interval_mode == "centered":
+        selected = forecast_sum * np.array([1.0 - centered, 1.0, 1.0 + centered])
+    elif interval_mode == "additive":
         selected = forecast_sum + additive
-        calibrated_median = selected[2]
     elif interval_mode == "relative":
         selected = forecast_sum * (1.0 + relative)
-        calibrated_median = selected[2]
     else:
-        raise ValueError("aggregate_interval_mode must be additive or relative.")
-    warnings = [
-        "diagnostic_only_backtest_coverage_below_nominal",
-        "overlapping_calibration_windows",
-        "long_horizon_history_limited",
-    ]
+        raise ValueError(f"aggregate_interval_mode must be one of {', '.join(AGGREGATE_MODES)}.")
+    warnings = ["overlapping_calibration_windows", "long_horizon_history_limited"]
+    if interval_mode == "centered":
+        # Calm recent windows give a narrow band that would miss a sudden level shift.
+        warnings.insert(0, "diagnostic_only_assumes_recent_errors_continue")
+    else:
+        warnings.insert(0, "diagnostic_only_backtest_coverage_below_nominal")
     if len(paths) < interval_windows:
         warnings.append(f"only_{len(paths)}_complete_calibration_windows")
     return {
@@ -212,25 +221,20 @@ def aggregate_interval_row(
         "horizon": horizon,
         "source_horizon": source_horizon,
         "forecast_sum": forecast_sum,
-        "calibrated_median": max(0.0, float(calibrated_median)),
-        "p025": max(0.0, float(selected[0])),
-        "p10": max(0.0, float(selected[1])),
-        "p90": max(0.0, float(selected[3])),
-        "p975": max(0.0, float(selected[4])),
+        "calibrated_median": max(0.0, float(selected[1])),
+        "p10": max(0.0, float(selected[0])),
+        "p90": max(0.0, float(selected[2])),
         "calibration_mode": interval_mode,
         "interval_method": f"cumulative_terminal_{interval_mode}_quantiles_recent_{len(paths)}_grid_windows",
         "n_calibration_windows": len(paths),
         "calibration_grid": str(grid_path),
-        "additive_median_error": float(additive[2]),
-        "additive_p025_error": float(additive[0]),
-        "additive_p10_error": float(additive[1]),
-        "additive_p90_error": float(additive[3]),
-        "additive_p975_error": float(additive[4]),
-        "relative_median_error": float(relative[2]),
-        "relative_p025_error": float(relative[0]),
-        "relative_p10_error": float(relative[1]),
-        "relative_p90_error": float(relative[3]),
-        "relative_p975_error": float(relative[4]),
+        "additive_median_error": float(additive[1]),
+        "additive_p10_error": float(additive[0]),
+        "additive_p90_error": float(additive[2]),
+        "relative_median_error": float(relative[1]),
+        "relative_p10_error": float(relative[0]),
+        "relative_p90_error": float(relative[2]),
+        "absolute_relative_p80_error": centered,
         "warning": ";".join(warnings),
     }
 
@@ -352,7 +356,7 @@ def main() -> None:
     parser.add_argument("--horizons", default="28,91,180,365")
     parser.add_argument("--interval-windows", type=int, default=8, help="Most recent multifold grid cutoffs used for residual quantiles.")
     parser.add_argument("--interval-mode", choices=["global", "segment", "shrunken"], default="global")
-    parser.add_argument("--aggregate-interval-mode", choices=["additive", "relative"], default="relative", help="Diagnostic terminal cumulative interval calibration for 180d/365d totals.")
+    parser.add_argument("--aggregate-interval-mode", choices=AGGREGATE_MODES, default="centered", help="80%% band for 180d/365d totals. The signed relative and additive modes under-covered in backtests.")
     parser.add_argument("--shrinkage-k", type=float, default=30.0)
     parser.add_argument("--timesfm-context", type=int, default=1024)
     parser.add_argument("--include-challenger", action="store_true", help="Write an exact-horizon TimesFM blend to diagnostic_forecast.csv.")
