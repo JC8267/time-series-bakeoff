@@ -742,11 +742,11 @@ Claims in this framework are grounded in this project's artifacts. If challenged
 | Claim | Source |
 |---|---|
 | Six-plus model families lost to seasonal naive | `model_cards.md`; `model_usage_plan.md` "Current Validated Winners" |
-| Ensemble weight leakage flipped the verdict at every horizon | `model_cards.md` (91d/180d/365d multi-fold verdicts); `model_usage_plan.md` fold-count caveat |
+| Ensemble weight leakage flipped the verdict at every horizon | `model_cards.md` (91d/180d/365d multi-fold verdicts); `research_log.md` fold-count caveat |
 | Weekly December fold improved 10.5% → 5.0% WAPE via daily lag-365 reaggregation | `model_cards.md`, `weekly_daily_reagg_seasonal_naive_lag_365` card |
-| Weekly 80% interval coverage 0.68–0.77 | `model_usage_plan.md` interval coverage backtest section |
+| Weekly 80% interval coverage 0.68–0.77 | `research_log.md` interval coverage backtest section |
 | Nov/Dec residuals 2–3x rest of year | `plan.md` "Current state" |
-| Effective independent windows ~1.1–1.6 at 26/52 weeks | `model_usage_plan.md` weekly validation section |
+| Effective independent windows ~1.1–1.6 at 26/52 weeks | `research_log.md` weekly-grain validation section |
 | Don't sum daily bands into a cumulative band | Vault note, July 2026 productionization |
 | Sub-aggregate models *do* beat naive (per-market, per-channel) | `model_usage_plan.md` market-level section; `units_forecast/BAKEOFF_SUMMARY.md` |
 | Pre-registration log with mostly-rejected verdicts | `plan.md` pre-registration log |

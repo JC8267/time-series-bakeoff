@@ -2,7 +2,7 @@
 
 Last updated 2026-12-15
 
-The [December refresh](model_usage_plan.md#december-refresh-and-interval-correction)
+The [December refresh](research_log.md#december-refresh-and-interval-correction)
 supersedes all earlier daily and weekly interval coverage estimates below.
 Keep daily lag 364 and weekly reaggregated lag 365 for points. Treat both
 marginal and cumulative bands as diagnostic due to undercoverage.

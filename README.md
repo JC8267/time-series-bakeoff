@@ -62,7 +62,8 @@ See `DATA.md` for the trade-area data semantics (ecomm backfill, scope vs the ag
 
 ## Key Docs
 
-- `model_usage_plan.md`: which models to use by project type.
+- `model_usage_plan.md`: what to use now, with production models, decision rules, commands and reporting templates.
+- `research_log.md`: dated record of what was tried, newest first, including superseded results.
 - `model_cards.md`: intended use and limits for each production model.
 - `RUN_INDEX.md`: generated index of output directories.
 
