@@ -6,6 +6,7 @@ Dates come from the text or from the commit that added it.
 
 | Date | Entry |
 |---|---|
+| 2026-12-22 | [Holiday, recent-sales and model blends](#holiday-recent-sales-and-model-blends) |
 | 2026-12-22 | [Robustness review and frozen challengers](#robustness-review-and-frozen-challengers) |
 | 2026-12-18 | [Nested rolling bias selection](#nested-rolling-bias-selection) |
 | 2026-12-17 | [Conditional bias corrections](#conditional-bias-corrections) |
@@ -29,6 +30,62 @@ Dates come from the text or from the commit that added it.
 | 2026-06-24 to 2026-06-25 | [Weekly-grain validation](#weekly-grain-validation) |
 | 2026-06-10 | [June 10 multi-fold validation and fold-count caveat](#june-10-multi-fold-validation-and-fold-count-caveat) |
 | 2026-06-10 | [Model additions](#model-additions) |
+
+## Holiday, recent-sales and model blends
+
+Date: 2026-12-22. Sales end on December 14, 2026.
+
+At 28 days the calendar forecast had 6.37% daily WAPE on origins from 2025 and 2026.
+Knowing the exact 28-day total would only lower it to 5.49%, so most of the error is
+timing within the window. The worst 10% of days held 39% of it, and many were
+holidays the calendar rule does not move.
+
+`run_holiday_backtest.py` adds three things to the calendar path:
+
+- **Holidays:** Veterans Day, Juneteenth, December 22 to January 2, July 3 and July 5
+  effects move to this year's date. The Mondays of Martin Luther King Jr. Day,
+  Presidents' Day and Columbus Day are aligned.
+- **Recent sales:** a 25% weight on weekday averages of the last 56 days without
+  holidays, moved by last year's seasonal change.
+- **Models:** a 25% weight on TimesFM 2.5 or NeuralProphet trend, from
+  `run_blend_components.py`.
+
+The table shows the change in daily WAPE in percentage points, without windows that
+touch 2024, with a 95% block-bootstrap interval. Negative is better.
+
+| Comparison | 28 days | 91 days | 180 days |
+|---|---:|---:|---:|
+| `holidays` against calendar | −0.22 (−0.49 to +0.03) | −0.26 (−0.48 to −0.06) | −0.36 (−0.53 to −0.20) |
+| `holidays_recent25` against calendar | −0.80 (−1.12 to −0.49) | −0.56 (−0.85 to −0.26) | −0.55 (−0.72 to −0.36) |
+| `holidays_recent25_timesfm25` against calendar | −0.98 (−1.49 to −0.51) | −0.65 (−1.03 to −0.31) | −0.55 (−0.74 to −0.33) |
+| `holidays_recent25_timesfm25` against production | −1.42 (−2.13 to −0.76) | −1.13 (−1.75 to −0.52) | −1.03 (−1.46 to −0.54) |
+| `holidays_recent25_timesfm25` against the 75/25 naive/TimesFM blend | −0.90 (−1.50 to −0.39) | −0.72 (−1.21 to −0.23) | −0.75 (−1.09 to −0.41) |
+
+Rows with a model use origins from May 2023: 33, 29 and 22 origins, or 33, 8 and 4
+separate periods. The first two rows also use 2019: 43, 37 and 27 origins.
+
+What we learned:
+
+- **Holiday dates should not be blended.** Mixing ordinary weekdays into them raises
+  28-day WAPE from 5.91% to 6.11%.
+- **More holiday dates did not help before 2024 at 28 days** (7.27% against 7.14%).
+  Their gain comes from 2025 and 2026.
+- **TimesFM** adds 0.26 points at 28 days on top of recent sales (0.04 to 0.51). At
+  91 and 180 days the extra gain is not distinguishable from zero. Its regenerated
+  forecasts match every saved one to within one part in a million.
+- **NeuralProphet** is weaker than TimesFM in every blend and depends on its random
+  start. The saved runs did not fix the PyTorch seed. Refitting October 19, 2026 moved
+  the forecast by about 20% and that window's 75/25 blend from 7.33% to 10.07% WAPE.
+  The September result in its favor may have been a lucky draw. The new script fixes
+  the seed, but each path is still one draw.
+- **January 2** keeps last year's January 3 effect as well as its own. Moving that
+  effect too was slightly worse at every horizon, so the rule was left alone.
+- **Rejected in a quick screen:** averaging two or three prior years' daily patterns,
+  separate Store and Online forecasts, and a 40% or larger recent-sales weight.
+
+The dates, the 56-day window, the 25% weight and the holiday protection were chosen
+after seeing these errors. The intervals do not correct for that. All rules are
+frozen in `registrations/challengers_holidays_20261214.json`.
 
 ## Robustness review and frozen challengers
 

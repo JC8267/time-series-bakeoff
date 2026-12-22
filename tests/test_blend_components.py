@@ -93,6 +93,17 @@ def test_a_failed_fit_stops_the_run_and_saves_nothing(study, monkeypatch):
     assert [path.name for path in (blend.OUT / "fits" / MODEL).iterdir()] == ["settings.json"]
 
 
+def test_workers_and_arguments_use_the_chosen_refresh(study, monkeypatch):
+    for name in ("SOURCE", "SALES", "OUT"):
+        monkeypatch.setattr(blend, name, getattr(blend, name))  # Restores the folders afterwards.
+    blend.use_folders(blend.Path("later"), blend.Path("out"))
+    assert blend.SALES == blend.Path("later/daily_sales.csv")
+    assert blend.fit_path(MODEL, 28, LAST) == blend.Path("out/fits") / MODEL / "28d_2023-09-30.csv"
+    monkeypatch.setattr("sys.argv", ["blend", "fit", MODEL, "--refresh-dir", "another"])
+    with pytest.raises(SystemExit):
+        blend.main()
+
+
 def test_manifest_records_the_file_it_describes(study):
     sales, _ = study
     blend.fit_all(MODEL, sales, 1)

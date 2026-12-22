@@ -10,7 +10,7 @@ Dated studies, superseded results and run folders are in the [research log](rese
 
 | Use case | Production model | Interval guidance | Challengers being tracked |
 |---|---|---|---|
-| Daily total sales, 1-365 days | `seasonal_naive_lag_364` | `global` bands from up to 8 completed windows. Treat as diagnostic: December coverage was 60.0-73.5% at the 80% level and 92.6-95.8% at the 95% level. | Frozen from December 14: calendar-aware lag 364 with `calendar_adaptive` bands. Packaged separately: the 75/25 naive/TimesFM blend. At 28 days the 75/25 naive/NeuralProphet trend blend needs more windows. |
+| Daily total sales, 1-365 days | `seasonal_naive_lag_364` | `global` bands from up to 8 completed windows. Treat as diagnostic: December coverage was 60.0-73.5% at the 80% level and 92.6-95.8% at the 95% level. | Frozen from December 14: calendar-aware lag 364 with `calendar_adaptive` bands, and the [holiday set](#holiday-set). Its primary candidate is the holiday path with 25% recent sales and 25% TimesFM. The older 75/25 naive/TimesFM blend is packaged separately. |
 | Weekly total sales, 4, 12, 26 and 52 weeks | `daily_reagg_seasonal_naive_lag_365` | `global` bands from up to 8 completed windows. Treat as diagnostic: December coverage was 46.5-66.9% at the 80% level and 81.8-88.2% at the 95% level. | Bands: `recent8` and `adaptive`. The packaged 26-week `pool_median` failed confirmation and is a diagnostic row only. |
 | Cumulative daily totals | `seasonal_naive_lag_364`, summed without a bias correction | Centered 80% band at 180 and 365 days. Diagnostic only. Do not sum daily endpoints. | Frozen from December 14: the magnitude rule at 28 days and the averaged correction at 28, 91 and 180 days. |
 | Individual trade areas, 28 and 91 days | `market_timesfm` | None recorded | None recorded |
@@ -38,6 +38,37 @@ and review rule are in
 - The nested selector, half-gap, persistence and decay corrections are no longer
   tracked. The [robustness review](research_log.md#robustness-review-and-frozen-challengers)
   gives the reasons.
+
+### Holiday set
+
+A second set targets daily WAPE. It was frozen on December 22, 2026 from the same
+sales, before their results were known. See
+[challengers_holidays_20261214.json](registrations/challengers_holidays_20261214.json).
+Daily WAPE below leaves out windows that touch 2024 and uses the same origins in
+every row.
+
+| Path | 28 days | 91 days | 180 days |
+|---|---:|---:|---:|
+| Production, lag 364 | 6.95% | 6.56% | 6.45% |
+| `calendar` | 6.51% | 6.08% | 5.98% |
+| `holidays`: more holiday dates | 6.26% | 5.83% | 5.60% |
+| `holidays_recent25`: plus 25% recent weekday averages | 5.80% | 5.59% | 5.49% |
+| `holidays_timesfm25`: holidays plus 25% TimesFM 2.5 | 5.72% | 5.42% | 5.34% |
+| `holidays_recent25_timesfm25`: both | 5.54% | 5.43% | 5.43% |
+| `holidays_neuralprophet25`: holidays plus 25% NeuralProphet | 5.97% | 5.66% | not run |
+
+- **Primary candidate:** `challenger_28d_holidays_recent25_timesfm25`. The other rows
+  show which part helps. Do not promote one for being the best of several.
+- **Holiday dates** keep the holiday path in every blend.
+- **365 days:** only `holidays` is frozen. It scores 5.55% against 6.54% for
+  production, on about one separate period.
+- **January 2, 2027** may be too high. It is 28% above the largest day of the past
+  year.
+- The rules were chosen after seeing these errors, so only the frozen forecasts can
+  confirm them. They use the promotion rule above.
+
+The [study notes](research_log.md#holiday-recent-sales-and-model-blends) give the
+intervals and limits.
 
 ## Current Validated Winners
 
@@ -390,6 +421,22 @@ python run_forecast_monitor.py `
 The monitor stops if the forecast file has changed since registration. It scores
 a total only when every day in its window has an actual.
 
+The holiday set also needs TimesFM and NeuralProphet forecasts from the same cutoff.
+NeuralProphet runs in WSL. All cutoffs together take a few minutes:
+
+```powershell
+python run_blend_components.py fit timesfm_2_5 --refresh-dir outputs_refresh_YYYYMMDD --output-dir outputs_blend_components_YYYYMMDD
+wsl bash -lc '~/.venvs/neuralprophet-screen/bin/python run_blend_components.py fit neuralprophet_trend --workers 5 --refresh-dir outputs_refresh_YYYYMMDD --output-dir outputs_blend_components_YYYYMMDD'
+python run_blend_components.py assemble timesfm_2_5 --refresh-dir outputs_refresh_YYYYMMDD --output-dir outputs_blend_components_YYYYMMDD
+python run_blend_components.py assemble neuralprophet_trend --refresh-dir outputs_refresh_YYYYMMDD --output-dir outputs_blend_components_YYYYMMDD
+python freeze_challengers.py --set holidays --refresh-dir outputs_refresh_YYYYMMDD --components-dir outputs_blend_components_YYYYMMDD
+```
+
+Score it with the same monitor command, using
+`outputs_challengers_holidays_20261214/challenger_forecasts.csv`,
+`registrations/challengers_holidays_20261214.json` and its own log folder,
+`outputs_challengers_holidays_monitor/`.
+
 ### Full opening-aware bakeoff
 
 ```powershell
@@ -579,9 +626,11 @@ Suggested table:
 
 Next steps for the December challengers:
 
-1. After January 11, 2027, refresh sales and score the frozen set with the
-   monitor command in [Implementation Commands](#implementation-commands).
-2. Freeze the next set from the same refresh.
+1. After January 11, 2027, refresh sales and score both frozen sets with the
+   monitor commands in [Implementation Commands](#implementation-commands).
+2. Freeze the next two sets from the same refresh.
+3. Compare the largest daily misses with a promotion and closure calendar. The
+   covariate model already accepts one, see `covariate_data_spec.md`.
 
 The active implementation handoff is [Active handoff — 2026-09-08](plan.md#active-handoff--2026-09-08).
 Items 1-3 completed cumulative-interval leakage repair, refreshed challenger

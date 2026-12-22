@@ -54,9 +54,12 @@ python run_phase6.py --sales-csv daily_sales_data.csv --opening-info opening_inf
 
 ```powershell
 python freeze_challengers.py --refresh-dir outputs_refresh_YYYYMMDD   # save challenger forecasts before actuals arrive
+python run_holiday_backtest.py                                       # holiday, recent-sales and model blend challengers
 python study_significance.py                                         # score every study with and without 2024
 ```
 
+Add `--set holidays` to freeze the holiday challengers, which also need the model
+forecasts from `run_blend_components.py`.
 Score a frozen set with `run_forecast_monitor.py --registration`. The rules and the
 full command are in `model_usage_plan.md`. The `run_*_backtest.py`, interval and
 simulation studies share the sales loader in `study_data.py`. `DATA.md` explains how

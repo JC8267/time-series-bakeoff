@@ -28,7 +28,8 @@ from run_neuralprophet_screen import REGISTRATION, neuralprophet_predict
 from run_new_model_screen import validate_forecast
 from study_data import REFRESH, REFRESH_START, code_version, file_sha256
 
-SALES = REFRESH / "daily_sales.csv"
+SOURCE = REFRESH
+SALES = SOURCE / "daily_sales.csv"
 OUT = Path("outputs_blend_components_20261214")
 DAY = pd.Timedelta(days=1)
 FIRST_CUTOFF = pd.Timestamp("2023-05-01")
@@ -37,6 +38,12 @@ PACKAGES = {"timesfm_2_5": ("timesfm", "torch", "numpy"), "neuralprophet_trend":
 CONTEXT = 1024
 THREADS = 3
 COLUMNS = ["horizon", "cutoff", "ds", "forecast", "runtime_seconds"]
+
+
+def use_folders(source: Path, out: Path) -> None:
+    """Point this process, or a new worker, at another refresh."""
+    global SOURCE, SALES, OUT
+    SOURCE, SALES, OUT = source, source / "daily_sales.csv", out
 
 
 def cutoffs(last: pd.Timestamp, horizon: int) -> list[pd.Timestamp]:
@@ -119,7 +126,8 @@ def fit_all(model: str, sales: pd.DataFrame, workers: int) -> None:
             print(fit(model, *job, sales), flush=True)
         return
     os.environ.update(OMP_NUM_THREADS=str(THREADS), MKL_NUM_THREADS=str(THREADS))
-    with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+    with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"),
+                             initializer=use_folders, initargs=(SOURCE, OUT)) as pool:
         try:
             for done in as_completed([pool.submit(fit, model, *job, sales) for job in todo]):
                 print(done.result(), flush=True)
@@ -132,9 +140,9 @@ def check_cutoffs(horizons: tuple[int, ...]) -> None:
     from run_calendar_backtest import roll
     from study_data import load_history
 
-    history = load_history()
+    history = load_history(SOURCE)
     for h in horizons:
-        grid = pd.DatetimeIndex(roll(history, h, 1).cutoff.unique())
+        grid = pd.DatetimeIndex(roll(history, h, 1, SOURCE).cutoff.unique())
         if cutoffs(history.index[-1], h)[:-1] != list(grid[grid >= FIRST_CUTOFF]):
             raise ValueError(f"The {h}-day cutoffs differ from the calendar backtest.")
 
@@ -156,12 +164,15 @@ def collect(model: str, last: pd.Timestamp) -> pd.DataFrame:
 
 
 def reproduction(model: str, frame: pd.DataFrame) -> dict:
-    """Largest relative difference from each saved forecast of the same cutoff."""
+    """Largest relative difference from each saved forecast of the same cutoff, when the refresh has any."""
     if model == "timesfm_2_5":
-        saved = pd.concat([pd.read_csv(REFRESH / f"outputs_multifold_{h}d_validation/multifold_grid_predictions.csv") for h in HORIZONS[model]])
+        saved = pd.concat([pd.read_csv(SOURCE / f"outputs_multifold_{h}d_validation/multifold_grid_predictions.csv") for h in HORIZONS[model]])
         saved = saved[saved.model_name.eq(model)]
     else:
-        saved = pd.read_csv(REFRESH / "outputs_trend_refresh/predictions.csv").rename(columns={model: "forecast"})
+        path = SOURCE / "outputs_trend_refresh/predictions.csv"
+        if not path.exists():
+            return {}
+        saved = pd.read_csv(path).rename(columns={model: "forecast"})
     keys = ["horizon", "cutoff", "ds"]
     saved = saved[[*keys, "forecast"]].astype({"cutoff": "datetime64[ns]", "ds": "datetime64[ns]"})
     both = saved.merge(frame, on=keys, how="left", suffixes=("_saved", ""), validate="one_to_one")
@@ -203,7 +214,12 @@ def main() -> None:
     parser.add_argument("action", choices=["fit", "assemble"])
     parser.add_argument("model", choices=list(HORIZONS))
     parser.add_argument("--workers", type=int, default=1, help="Parallel fits, for NeuralProphet.")
+    parser.add_argument("--refresh-dir", type=Path, default=SOURCE, help="Folder with daily_sales.csv and the validation grids.")
+    parser.add_argument("--output-dir", type=Path, help="Defaults to outputs_blend_components_20261214, for the December refresh only.")
     args = parser.parse_args()
+    if args.output_dir is None and args.refresh_dir != SOURCE:
+        parser.error("Another refresh needs its own --output-dir.")
+    use_folders(args.refresh_dir, args.output_dir or OUT)
     os.environ["HF_HUB_OFFLINE"] = "1"
     sales = load_sales(SALES, "error")
     if sales["ds"].iloc[0] != pd.Timestamp(REFRESH_START):
