@@ -101,6 +101,10 @@ def load_studies(args):
     for grid in ("matched", "clean", "extended"):
         frames.append(point_rows(read(args.bias_dir, f"nested_{grid}_folds.csv"), "nested", grid))
 
+    holidays = read(args.holiday_dir, "folds.csv", optional=True)
+    if holidays is not None:
+        frames.append(point_rows(holidays, "holidays", "clean"))
+
     folds = read(args.calendar_dir, "folds.csv")
     end = pd.to_datetime(folds.end)
     # Same filter as run_calendar_backtest.py, which keeps lag years clear of the pandemic.
@@ -242,9 +246,9 @@ def write_report(comparisons, covered, skipped, output_dir):
     lines += [f"- Skipped, not found: `{path}`" for path in skipped]
     lines += ["", "Each cell shows the change in points, its 95% interval, and wins out of the origins where the two differ. "
               f"A star marks fewer than {FEW} non-overlapping periods or differing origins, where the interval is only a rough "
-              "guide. Daily WAPE for the bias studies and total error for the calendar study are in `comparisons.csv`.", ""]
+              "guide. Daily WAPE for the bias studies and total error for the calendar and holiday studies are in `comparisons.csv`.", ""]
     # One headline measure per point study keeps the report short.
-    headline = np.where(comparisons.study == "calendar", comparisons.target == "step",
+    headline = np.where(comparisons.study.isin(["calendar", "holidays"]), comparisons.target == "step",
                         ~comparisons.study.isin(["bias", "nested"]) | (comparisons.target == "total"))
     names = ["study", "grid", "target", "measure"]
     for (study, grid, target, measure), group in comparisons[headline].groupby(names, sort=False):
@@ -263,6 +267,7 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     for flag, folder, text in [
         ("--bias-dir", "outputs_bias_backtest_20261217", "Bias and nested bias folds."),
+        ("--holiday-dir", "outputs_holiday_backtest_20261222", "Holiday, recent-sales and model blend folds."),
         ("--calendar-dir", "outputs_calendar_backtest_20261217", "Calendar backtest folds."),
         ("--intervals-dir", "outputs_calendar_intervals_20261217", "Calendar interval rows."),
         ("--simulation-dir", "outputs_cumulative_simulation_20261217", "Cumulative simulation rows."),

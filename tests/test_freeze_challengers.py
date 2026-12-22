@@ -96,3 +96,32 @@ def test_freeze_rejects_a_package_from_other_sales(package):
     path.write_text(path.read_text().replace(json.loads(path.read_text())["sales_sha256"], "0" * 64))
     with pytest.raises(SystemExit, match="different cutoff or sales file"):
         freeze.main()
+
+
+def test_holiday_set_is_separate_and_needs_every_model(package, monkeypatch):
+    folder, sales = package
+    freeze.main()
+    first = (folder / "registrations/challengers_20240630.json").read_bytes()
+    monkeypatch.setattr("sys.argv", ["freeze", "--refresh-dir", "refresh", "--history-csv", "history.csv",
+                                     "--set", "holidays", "--components-dir", "models"])
+    with pytest.raises(SystemExit, match="holidays_timesfm25, holidays_recent25_timesfm25, holidays_neuralprophet25"):
+        freeze.main()
+    assert not (folder / "outputs_challengers_holidays_20240630").exists()
+
+    dates = pd.date_range(ORIGIN + pd.Timedelta(days=1), periods=28)
+    (folder / "models").mkdir()
+    for name, value in (("timesfm_2_5", 200.), ("neuralprophet_trend", 300.)):
+        pd.DataFrame(dict(horizon=28, cutoff=ORIGIN, ds=dates, forecast=value, runtime_seconds=0.)).to_csv(
+            folder / "models" / f"{name}.csv", index=False)
+    freeze.main()
+    rows = pd.read_csv(folder / "outputs_challengers_holidays_20240630/challenger_forecasts.csv", parse_dates=["ds"])
+    steps = rows[rows.target.eq("step")].pivot(index="ds", columns="model_name", values="forecast")
+    assert set(steps) == {"final_28d_seasonal_naive_production", *(f"challenger_28d_{name}" for name in freeze.HOLIDAY_MODELS[28])}
+    ordinary, holiday = pd.Timestamp("2024-07-16"), pd.Timestamp("2024-07-04")
+    base = steps["challenger_28d_holidays"]
+    for name, value in (("timesfm25", 200.), ("neuralprophet25", 300.)):
+        mixed = steps[f"challenger_28d_holidays_{name}"]
+        assert mixed[ordinary] == pytest.approx(.75 * base[ordinary] + .25 * value) and mixed[holiday] == base[holiday]
+    record = json.loads((folder / "registrations/challengers_holidays_20240630.json").read_text())
+    assert set(record["component_sha256"]) == {"timesfm_2_5.csv", "neuralprophet_trend.csv"}
+    assert (folder / "registrations/challengers_20240630.json").read_bytes() == first

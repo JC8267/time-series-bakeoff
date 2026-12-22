@@ -7,7 +7,7 @@ import pytest
 import study_significance as sig
 
 DAY = pd.Timedelta(days=1)
-FLAGS = ["bias", "calendar", "intervals", "simulation", "interval-study"]
+FLAGS = ["bias", "holiday", "calendar", "intervals", "simulation", "interval-study"]
 
 
 def studies(root, origins):
@@ -130,7 +130,7 @@ def test_run_without_optional_files(tmp_path, monkeypatch, capsys):
     covered = pd.read_csv(tmp_path / "out/coverage.csv")
     assert set(covered[covered.target == "total"].level) == {80}
     manifest = json.loads((tmp_path / "out/manifest.json").read_text())
-    assert len(manifest["skipped"]) == 2 and len(manifest["inputs"]) == 9
+    assert len(manifest["skipped"]) == 3 and len(manifest["inputs"]) == 9
     assert len(pd.read_csv(tmp_path / "experiments.csv")) == 1
     assert "blocks as independent" in (tmp_path / "out/report.md").read_text()
 
@@ -142,6 +142,8 @@ def test_optional_files_are_used_when_present(tmp_path, monkeypatch):
     folds = pd.read_csv(tmp_path / "bias/folds.csv")
     folds.assign(clean=folds.cutoff >= "2024-01-01").to_csv(tmp_path / "bias/extended_folds.csv", index=False)
     rows = pd.read_csv(tmp_path / "simulation/matched_rows.csv").drop(columns=["ds", "first_origin"])
+    (tmp_path / "holiday").mkdir()
+    folds.to_csv(tmp_path / "holiday/folds.csv", index=False)
     (tmp_path / "interval-study").mkdir()
     rows.assign(method=rows.method.replace({"calendar_adaptive": "baseline"})).to_csv(
         tmp_path / "interval-study/rows.csv", index=False)
@@ -149,5 +151,6 @@ def test_optional_files_are_used_when_present(tmp_path, monkeypatch):
     table = pd.read_csv(tmp_path / "out/comparisons.csv")
     sizes = table[(table.study == "bias") & (table["sample"] == "all") & (table.target == "total")].set_index("grid").origins
     assert sizes["extended"] == 30 and sizes["clean"] == (origins >= "2024-01-01").sum()
-    assert "interval_study" in set(table.study)
+    assert {"interval_study", "holidays"} <= set(table.study)
+    assert "## holidays, clean grid, daily_wape" in (tmp_path / "out/report.md").read_text()
     assert json.loads((tmp_path / "out/manifest.json").read_text())["skipped"] == []
