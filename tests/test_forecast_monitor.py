@@ -279,6 +279,16 @@ def test_total_with_an_interpolated_day_stays_pending(tmp_path, monkeypatch, mis
 
     assert not log["row_type"].str.startswith("total_").any()
     assert {row["first_missing_date"] for row in manifest["pending_totals"]} == {missing}
+    assert set(log.loc[log.evaluation_window.eq("<= 28d"), "rows"]) == {27}
+
+
+def test_week_with_missing_day_is_excluded_from_step_scores(tmp_path):
+    path = tmp_path / "weekly.csv"
+    shared_rows("final_4w_naive_production", 4, 700, grain="weekly").to_csv(path, index=False)
+    sales = sales_file(tmp_path / "sales.csv", 28, drop=["2026-01-20"])
+    steps, totals, _, _ = monitor.realized_forecasts(path, sales)
+    assert steps.horizon_step.tolist() == [1, 3, 4]
+    assert totals.actual.isna().all()
 
 
 def test_weekly_totals_score_when_the_last_full_week_is_in(tmp_path, monkeypatch) -> None:
@@ -294,6 +304,22 @@ def test_weekly_totals_score_when_the_last_full_week_is_in(tmp_path, monkeypatch
     totals = log[log["row_type"].str.startswith("total_")]
     assert set(totals["evaluation_window"]) == {"total 4w"}
     assert totals.loc[totals["row_type"].eq("total_adjudication"), "wape_diff_vs_final"].tolist() == pytest.approx([-0.01])
+
+
+def test_holiday_steps_compare_with_production_and_calendar(tmp_path, monkeypatch):
+    path = tmp_path / "holiday.csv"
+    pd.concat([shared_rows("final_28d_naive_production", 28, 98),
+               shared_rows("challenger_28d_calendar", 28, 100),
+               shared_rows("challenger_28d_holidays_recent25_timesfm25", 28, 99)]).to_csv(path, index=False)
+    log, _ = run_monitor(tmp_path, monkeypatch, path, sales_file(tmp_path / "sales.csv", 28))
+    holiday = log[log.model_name.str.endswith("holidays_recent25_timesfm25")].set_index("row_type")
+    assert holiday.loc["adjudication", "verdict"] == "challenger_better"
+    row = holiday.loc["calendar_adjudication"]
+    assert row.comparison_model == "challenger_28d_calendar"
+    assert row.verdict == "calendar_better"
+    assert row.wape_diff_vs_calendar == pytest.approx(.01)
+    assert pd.isna(row.wape_diff_vs_final)
+    assert (log.row_type == "calendar_adjudication").sum() == 1
 
 
 def test_total_row_must_span_its_horizon(tmp_path) -> None:

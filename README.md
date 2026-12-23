@@ -60,8 +60,10 @@ python study_significance.py                                         # score eve
 
 Add `--set holidays` to freeze the holiday challengers, which also need the model
 forecasts from `run_blend_components.py`.
-Score a frozen set with `run_forecast_monitor.py --registration`. The rules and the
-full command are in `model_usage_plan.md`. The `run_*_backtest.py`, interval and
+Score a frozen set with `run_forecast_monitor.py --registration`. This also
+refreshes `six_window_review.json` beside the log. See the
+[six-window review](model_usage_plan.md#six-window-review) for the rules
+and standalone command. The `run_*_backtest.py`, interval and
 simulation studies share the sales loader in `study_data.py`. `DATA.md` explains how
 to rebuild the inputs.
 

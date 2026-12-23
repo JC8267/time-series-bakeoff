@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -170,6 +172,9 @@ def test_model_dates_must_match_the_window():
     blank.iloc[5] = np.nan
     with pytest.raises(ValueError, match="timesfm does not cover"):
         candidate_paths(sales, 28, {"timesfm": {(28, cutoff): blank}})
+    blank.iloc[5] = np.inf
+    with pytest.raises(ValueError, match="timesfm does not cover"):
+        candidate_paths(sales, 28, {"timesfm": {(28, cutoff): blank}})
     # Forecasts saved for another origin or horizon are skipped.
     other = {(28, cutoff - 28 * DAY): pd.Series(900., index=late), (91, cutoff): pd.Series(900., index=late)}
     assert not any("timesfm" in name for name in candidate_paths(sales, 28, {"timesfm": other}))
@@ -184,6 +189,30 @@ def test_load_components_skips_missing_files(tmp_path):
     assert list(components) == ["timesfm"]
     path = components["timesfm"][(28, pd.Timestamp("2026-12-14"))]
     assert path.index.equals(dates) and path.tolist() == list(range(28))
+
+
+def test_component_manifest_checks_sales_and_forecast(tmp_path):
+    sales = tmp_path / "daily_sales.csv"
+    sales.write_text("original")
+    file = tmp_path / "timesfm_2_5.csv"
+    file.write_text("horizon,cutoff,ds,forecast\n1,2026-12-14,2026-12-15,100\n")
+    manifest = {"fit_settings": {"sales_sha256": study.file_sha256(sales)},
+                "output": {"sha256": study.file_sha256(file)}}
+    (tmp_path / "timesfm_2_5_manifest.json").write_text(json.dumps(manifest))
+    assert "timesfm" in load_components(tmp_path, sales)
+    sales.write_text("revised")
+    with pytest.raises(ValueError, match="sales"):
+        load_components(tmp_path, sales)
+    sales.write_text("original")
+    file.write_text(file.read_text().replace("100", "101"))
+    with pytest.raises(ValueError, match="manifest"):
+        load_components(tmp_path, sales)
+
+
+def test_shared_sample_requires_the_same_models_even_when_counts_match():
+    folds = pd.DataFrame([(28, 1, "base"), (28, 1, "a"), (28, 2, "base"), (28, 2, "b"),
+                          (91, 1, "base")], columns=["horizon", "cutoff", "model"])
+    assert study.shared_origins(folds).horizon.tolist() == [91]
 
 
 def test_scored_origins_skip_the_pandemic(monkeypatch):
@@ -232,7 +261,7 @@ def test_summary_samples_drop_every_window_touching_2024(tmp_path, monkeypatch):
     monkeypatch.setattr(study, "score_horizon", score_horizon)
     monkeypatch.setattr(study, "ProcessPoolExecutor", InlinePool)
     monkeypatch.setattr(study, "load_history", lambda *args: noisy_sales("2025-01-01", "2025-06-30"))
-    monkeypatch.setattr(study, "load_components", lambda folder: {"timesfm": {}})
+    monkeypatch.setattr(study, "load_components", lambda folder, sales: {"timesfm": {}})
     monkeypatch.setattr(study, "write_study_manifest", lambda folder, *args, **kwargs: saved.update(folder=folder))
     study.main(["--output-dir", str(tmp_path / "out"), "--components-dir", str(tmp_path)])
 

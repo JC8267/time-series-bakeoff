@@ -185,7 +185,8 @@ def main() -> None:
         raise SystemExit("The production package was built from a different cutoff or sales file.")
     production = pd.read_csv(production_dir / "production_forecast.csv", parse_dates=["ds"])
     holidays = args.set == "holidays"
-    rows = build(sales, production, args.refresh_dir, run_id, load_components(args.components_dir) if holidays else None)
+    components = load_components(args.components_dir, args.refresh_dir / "daily_sales.csv") if holidays else None
+    rows = build(sales, production, args.refresh_dir, run_id, components)
     output_dir.mkdir(parents=True, exist_ok=True)
     rows.to_csv(forecast_csv, index=False)
 

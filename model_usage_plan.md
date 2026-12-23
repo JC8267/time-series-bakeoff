@@ -39,6 +39,34 @@ and review rule are in
   tracked. The [robustness review](research_log.md#robustness-review-and-frozen-challengers)
   gives the reasons.
 
+### Six-window review
+
+Each registered monitor run rebuilds `six_window_review.json` beside its log
+from the current sales snapshot and the frozen CSVs. To check progress
+independently, including before any actuals arrive, run from the repo root
+with a sales file covering the full review period.
+
+```powershell
+python run_challenger_review.py --set calendar --sales-csv outputs_refresh_YYYYMMDD/daily_sales.csv
+python run_challenger_review.py --set holidays --sales-csv outputs_refresh_YYYYMMDD/daily_sales.csv
+```
+
+Keep registrations in `registrations/` and each frozen CSV under
+`outputs_<run_id>/challenger_forecasts.csv`. The standalone reports go to
+`outputs_challengers_monitor/` and `outputs_challengers_holidays_monitor/`.
+The first six scheduled windows start December 15, 2026 and finish May 31,
+2027. Missing registrations, files or observed dates keep the result pending.
+No later window substitutes for a missing one. A hash or rule mismatch
+invalidates the run. Use the report from the last successful refresh only.
+
+Daily loss sums absolute daily errors. Total loss uses the absolute error
+of each 28-day sum. Pool the losses over actual sales volume. Compare
+losses to cents and count strict wins. Remove the largest absolute loss
+reduction and require at least a tie on the remaining five windows.
+The holiday primary must pass against both production and calendar.
+Only the top-level `eligible` list qualifies for review. Production does
+not switch automatically.
+
 ### Holiday set
 
 A second set targets daily WAPE. It was frozen on December 22, 2026 from the same
@@ -418,10 +446,13 @@ python run_forecast_monitor.py `
   --log-csv outputs_challengers_monitor/monitoring_log.csv
 ```
 
-The monitor stops if the forecast file has changed since registration. It scores
-a total only when every day in its window has an actual.
+The monitor stops if the forecast file has changed since registration. It
+excludes interpolated days and weeks containing them from step scores and
+bias alarms. It scores a total only when every day in its window has an actual.
 
 The holiday set also needs TimesFM and NeuralProphet forecasts from the same cutoff.
+Keep the component manifests alongside the CSVs. When present, the holiday
+backtest and freeze check the CSV and sales snapshot against those manifests.
 NeuralProphet runs in WSL. All cutoffs together take a few minutes:
 
 ```powershell
@@ -436,6 +467,11 @@ Score it with the same monitor command, using
 `outputs_challengers_holidays_20261214/challenger_forecasts.csv`,
 `registrations/challengers_holidays_20261214.json` and its own log folder,
 `outputs_challengers_holidays_monitor/`.
+Holiday step comparisons with production use `adjudication`. Comparisons
+with the calendar challenger use `calendar_adjudication` and the columns
+`wape_diff_vs_calendar` and `bias_diff_vs_calendar`. Negative WAPE differences
+favor the holiday challenger. Check for 28 observed days before counting
+a window toward the six-window review.
 
 ### Full opening-aware bakeoff
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import re
 from datetime import datetime, timezone
@@ -16,6 +15,7 @@ import pandas as pd
 from experiment_registry import append_experiment
 from metrics import score_group
 from run_bakeoff import DEFAULT_WEEKLY_FREQ, load_sales, set_seeds
+from run_challenger_review import SETS, verify_registration, write_review
 
 
 LOG_COLUMNS = [
@@ -36,6 +36,8 @@ LOG_COLUMNS = [
     "wape_diff_vs_final",
     "bias_diff_vs_final",
     "verdict",
+    "wape_diff_vs_calendar",
+    "bias_diff_vs_calendar",
 ]
 
 
@@ -143,21 +145,6 @@ def resolve_forecast_csv(forecast_csv: Path) -> Path:
     return forecast_csv
 
 
-def verify_registration(registration: Path, forecast_csv: Path) -> tuple[dict[str, Any], str]:
-    """Stop unless the forecast file is byte-identical to the registered one."""
-    data = json.loads(registration.read_text(encoding="utf-8"))
-    registered = data.get("forecast_file") or {}
-    if not registered.get("sha256"):
-        raise ValueError(f"Registration {registration} has no forecast_file.sha256.")
-    sha256 = hashlib.sha256(forecast_csv.read_bytes()).hexdigest()
-    if sha256 != registered["sha256"].lower():
-        raise ValueError(
-            f"{forecast_csv} does not match registration {registration} (registered file {registered.get('name')}): "
-            f"expected sha256 {registered['sha256']}, got {sha256}. Nothing was scored."
-        )
-    return data, sha256
-
-
 def add_total_actuals(totals: pd.DataFrame, actuals: pd.DataFrame, freq: str) -> pd.DataFrame:
     """Attach each horizon total's actual, or its first missing date while any period is outstanding."""
     # load_sales interpolates missing days; a filled period is not an actual.
@@ -196,15 +183,15 @@ def realized_forecasts(
     if len(totals) and infer_grain(totals) != grain:
         raise ValueError("Step and total forecast rows must share one grain.")
     sales = load_sales(sales_csv, grain=grain, weekly_freq=weekly_freq)
-    actuals = sales[["ds", "y"]].rename(columns={"y": "actual"})
+    # Interpolated days (and weeks containing one) cannot be scored as observations.
+    actuals = sales.loc[sales.data_gap_filled_flag.eq(0), ["ds", "y"]].rename(columns={"y": "actual"})
     realized = steps.merge(actuals, on="ds", how="inner")
-    realized = realized[realized["ds"].le(actuals["ds"].max())].copy()
     totals = add_total_actuals(totals, sales, weekly_freq if grain == "weekly" else "D")
     if realized.empty and totals["actual"].isna().all():
         first_needed = pd.concat([steps["ds"], totals["first_missing"]]).min()
         raise ValueError(
             "No forecast rows are realized in the provided sales file. "
-            f"Actuals end {actuals['ds'].max():%Y-%m-%d}; the first date needed is {first_needed:%Y-%m-%d}."
+            f"Actuals end {sales['ds'].max().date()}; the first date needed is {first_needed:%Y-%m-%d}."
         )
     manifest = load_manifest(forecast_csv)
     return realized, totals, manifest, grain
@@ -265,36 +252,42 @@ def challenger_rows(
     realized = add_evaluation_windows(realized, grain)
     model_names = set(realized["model_name"].astype(str))
     challengers = sorted(name for name in model_names if name.startswith("challenger_"))
+    reference = "calendar" if row_type == "calendar_adjudication" else "final"
     for challenger in challengers:
         challenger_group = realized[realized["model_name"].eq(challenger)]
         horizon_values = challenger_group["monitor_horizon"].dropna()
         horizon = int(horizon_values.iloc[0]) if len(horizon_values) else None
         grain_values = challenger_group["monitor_grain"].dropna()
         row_grain = str(grain_values.iloc[0]) if len(grain_values) else grain
-        final_model = final_model_for_challenger(challenger, model_names, horizon, row_grain)
-        if final_model is None:
+        if reference == "calendar":
+            if not challenger.startswith(f"challenger_{horizon}d_holidays"):
+                continue
+            comparison = f"challenger_{horizon}d_calendar"
+        else:
+            comparison = final_model_for_challenger(challenger, model_names, horizon, row_grain)
+        if comparison not in model_names:
             continue
-        pair = realized[realized["model_name"].isin([final_model, challenger])].copy()
+        pair = realized[realized["model_name"].isin([comparison, challenger])].copy()
         for window, group in pair.groupby("evaluation_window"):
             wide = group.pivot_table(index=["ds", "actual"], columns="model_name", values="forecast")
             # A window can hold only one of the two models; that is no comparison, not an error.
-            wide = wide.reindex(columns=[final_model, challenger]).dropna().reset_index()
+            wide = wide.reindex(columns=[comparison, challenger]).dropna().reset_index()
             if wide.empty:
                 continue
-            final_group = pd.DataFrame({"actual": wide["actual"], "forecast": wide[final_model]})
+            reference_group = pd.DataFrame({"actual": wide["actual"], "forecast": wide[comparison]})
             challenger_group = pd.DataFrame({"actual": wide["actual"], "forecast": wide[challenger]})
-            final_scores = score_group(final_group)
+            reference_scores = score_group(reference_group)
             challenger_scores = score_group(challenger_group)
-            wape_diff = float(challenger_scores["wape"] - final_scores["wape"])
-            bias_diff = float(challenger_scores["bias_pct"] - final_scores["bias_pct"])
-            verdict = "challenger_better" if wape_diff < 0 else "final_better" if wape_diff > 0 else "tie"
+            wape_diff = float(challenger_scores["wape"] - reference_scores["wape"])
+            bias_diff = float(challenger_scores["bias_pct"] - reference_scores["bias_pct"])
+            verdict = "challenger_better" if wape_diff < 0 else f"{reference}_better" if wape_diff > 0 else "tie"
             rows.append(
                 {
                     "source_run_id": source_run_id,
                     "source_forecast_csv": str(forecast_csv),
                     "row_type": row_type,
                     "model_name": challenger,
-                    "comparison_model": final_model,
+                    "comparison_model": comparison,
                     "horizon": horizon if horizon is not None else "",
                     "grain": row_grain,
                     "evaluation_window": window,
@@ -303,8 +296,8 @@ def challenger_rows(
                     "bias_pct": float(challenger_scores["bias_pct"]),
                     "coverage_80": np.nan,
                     "coverage_95": np.nan,
-                    "wape_diff_vs_final": wape_diff,
-                    "bias_diff_vs_final": bias_diff,
+                    f"wape_diff_vs_{reference}": wape_diff,
+                    f"bias_diff_vs_{reference}": bias_diff,
                     "verdict": verdict,
                 }
             )
@@ -465,6 +458,14 @@ def main() -> None:
     forecast_csv = resolve_forecast_csv(requested_forecast_csv)
     log_csv = Path(args.log_csv)
     registration, forecast_sha256 = verify_registration(Path(args.registration), forecast_csv) if args.registration else ({}, None)
+    review_path = None
+    if registration.get("status") == "frozen_before_scoring":
+        for family, spec in SETS.items():
+            if registration["run_id"] == spec["prefix"] + "_" + registration["origin"].replace("-", ""):
+                review_path = log_csv.parent / "six_window_review.json"
+                write_review(Path(args.registration).parent, forecast_csv.parent.parent, family, Path(args.sales_csv),
+                             review_path, (registration["run_id"], forecast_csv))
+                break
     realized, totals, manifest, grain = realized_forecasts(forecast_csv, Path(args.sales_csv), args.weekly_freq)
     matured, pending = totals[totals["actual"].notna()], totals[totals["actual"].isna()]
     scored = realized if len(realized) else matured
@@ -477,6 +478,7 @@ def main() -> None:
 
     rows = model_summary_rows(realized, source_run_id, forecast_csv, grain)
     rows.extend(challenger_rows(realized, source_run_id, forecast_csv, grain))
+    rows.extend(challenger_rows(realized, source_run_id, forecast_csv, grain, "calendar_adjudication"))
     rows.extend(model_summary_rows(matured, source_run_id, forecast_csv, grain, "total_model"))
     rows.extend(challenger_rows(matured, source_run_id, forecast_csv, grain, "total_adjudication"))
     appended = append_monitor_rows(log_csv, rows)
@@ -500,6 +502,8 @@ def main() -> None:
     }
     if args.registration:
         run_manifest["registration"] = {"path": args.registration, "forecast_sha256": forecast_sha256}
+    if review_path:
+        run_manifest["outputs"].append(str(review_path))
     if len(totals):
         run_manifest["matured_totals"] = len(matured)
         run_manifest["pending_totals"] = [

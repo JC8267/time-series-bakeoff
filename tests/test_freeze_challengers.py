@@ -80,6 +80,9 @@ def test_freeze_is_scored_by_the_monitor_and_never_rewritten(package, monkeypatc
     monkeypatch.setattr("sys.argv", ["monitor", "--forecast-csv", str(csv), "--sales-csv", "later.csv",
                                      "--log-csv", "monitor/log.csv", "--registration", str(registration)])
     monitor.main()
+    review = json.loads((folder / "monitor/six_window_review.json").read_text())
+    assert review["complete"] == 1 and review["eligible"] == []
+    assert {r["decision"] for r in review["results"]} == {"pending"}
     log = pd.read_csv("monitor/log.csv")
     assert log.row_type.value_counts().to_dict() == {"model": 4, "total_model": 4, "adjudication": 3, "total_adjudication": 3}
     alarm = json.loads((folder / "monitor/alarm_state.json").read_text())["models"][0]

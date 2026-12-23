@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
 from pathlib import Path
@@ -11,7 +12,7 @@ import pandas as pd
 
 from run_bakeoff import gregorian_easter, labor_day, memorial_day, thanksgiving_date
 from run_calendar_backtest import DAY, calendar_forecast, roll
-from study_data import load_history, study_parser, write_study_manifest
+from study_data import file_sha256, load_history, study_parser, write_study_manifest
 
 OUT = Path("outputs_holiday_backtest_20261222")
 COMPONENTS = Path("outputs_blend_components_20261214")
@@ -88,12 +89,19 @@ def blend(path, other, protect=True):
     return mixed.where(~special_days(path.index), path) if protect else mixed
 
 
-def load_components(folder):
+def load_components(folder, sales_csv=None):
     """Saved model forecasts as {model: {(horizon, cutoff): path}}."""
     result = {}
     for model in ("timesfm_2_5", "neuralprophet_trend"):
         file = Path(folder) / f"{model}.csv"
         if file.exists():
+            manifest = file.with_name(f"{model}_manifest.json")
+            if manifest.exists():
+                record = json.loads(manifest.read_text(encoding="utf-8"))
+                if record["output"]["sha256"] != file_sha256(file):
+                    raise ValueError(f"{file} does not match its manifest.")
+                if sales_csv is not None and record["fit_settings"]["sales_sha256"] != file_sha256(sales_csv):
+                    raise ValueError(f"{file} was fitted on a different sales snapshot.")
             rows = pd.read_csv(file, parse_dates=["cutoff", "ds"])
             result[model.split("_")[0]] = {key: group.set_index("ds").forecast.sort_index()
                                            for key, group in rows.groupby(["horizon", "cutoff"])}
@@ -114,7 +122,7 @@ def candidate_paths(history, horizon, components, forecasts=None):
         model = saved.get((horizon, history.index[-1]))
         if model is None:
             continue
-        if not model.index.equals(holidays.index) or model.isna().any():
+        if not model.index.equals(holidays.index) or not np.isfinite(model).all():
             raise ValueError(f"{name} does not cover the {horizon}-day window from {history.index[-1].date()}.")
         for base in ("baseline", "calendar"):
             result[f"{base}_{name}25"] = blend(result[base], model, protect=False)
@@ -149,21 +157,26 @@ def summarize(folds, sample):
                              total_error=totals.total / totals.actual)).reset_index()
 
 
+def shared_origins(folds):
+    """Only compare models where every model for that horizon was scored."""
+    present = folds.groupby(["horizon", "cutoff"]).model.transform("nunique")
+    expected = folds.groupby("horizon").model.transform("nunique")
+    return folds[present.eq(expected)]
+
+
 def main(argv=None):
     parser = study_parser(__doc__, OUT)
     parser.add_argument("--components-dir", type=Path, default=COMPONENTS, help="Forecasts from run_blend_components.py.")
     args = parser.parse_args(argv)
-    sales, components = load_history(args.refresh_dir, args.history_csv, args.end), load_components(args.components_dir)
+    sales = load_history(args.refresh_dir, args.history_csv, args.end)
+    components = load_components(args.components_dir, args.refresh_dir / "daily_sales.csv")
     with ProcessPoolExecutor(len(HORIZONS)) as pool:
         parts = pool.map(partial(score_horizon, sales=sales, components=components, refresh_dir=args.refresh_dir), HORIZONS)
         folds = pd.concat(parts, ignore_index=True)
     without_2024 = folds[(folds.end < "2024-01-01") | (folds.cutoff >= "2024-12-31")]
     # Model blends start in May 2023, so compare every path on the origins that have all of them.
-    models = without_2024.groupby(["horizon", "cutoff"]).model.nunique()
-    complete = models[models.eq(models.groupby("horizon").transform("max"))].index
-    keys = pd.MultiIndex.from_frame(without_2024[["horizon", "cutoff"]])
     samples = {"clean": folds, "without_2024": without_2024, "issued_2025_2026": folds[folds.cutoff >= "2025-01-01"],
-               "before_2024": folds[folds.end < "2024-01-01"], "model_origins_without_2024": without_2024[keys.isin(complete)]}
+               "before_2024": folds[folds.end < "2024-01-01"], "model_origins_without_2024": shared_origins(without_2024)}
     summary = pd.concat([summarize(part, name) for name, part in samples.items()], ignore_index=True)
     args.output_dir.mkdir(parents=True, exist_ok=True)
     folds.to_csv(args.output_dir / "folds.csv", index=False)
